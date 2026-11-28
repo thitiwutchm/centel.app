@@ -16,6 +16,7 @@ import { mountUsers, guard, permsOf, inviteInfo, issuerOf } from './users.js';
 import { mountCentel, startReminderJob } from './centel.js';
 import { ACC_BASE, MCP_PATH } from '../oauth.js';
 import { CC_KINDS, DEFAULT_BASE, ccFetch, cleanBase, cleanKey, reportFor, sinceMonth, toDocBody, venueContact } from './capcourt.js';
+import * as BL from './billing.js';
 
 const router = express.Router();
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -56,6 +57,65 @@ router.get('/invite-info/:token', rateLimit(120, 60 * 60000), wrap(async (req, r
   const info = await inviteInfo(String(req.params.token));
   if (!info) throw bad('invite_gone', 404);
   res.set('Cache-Control', 'no-store').json(info);
+}));
+
+/* ---------- บิลรายเดือน: the customer's system reads its own bills (billing.js) ---------- */
+// No sign-in: the cab_… key names one customer of one business. Read only.
+
+const feedAuth = wrap(async (req, _res, next) => {
+  const key = BL.cleanKey(String(req.headers.authorization || '').replace(/^Bearer\s+/i, ''));
+  if (!key) throw bad('bad_key', 401);
+  const link = (await pool.query(
+    `select l.id, l.business_id, l.contact_id, l.plan, l.enabled, b.name as seller, c.name as contact_name, c.archived
+     from acc_billing_links l join acc_businesses b on b.id = l.business_id join acc_contacts c on c.id = l.contact_id
+     where l.key_hash = $1`, [BL.hashKey(key)])).rows[0];
+  if (!link) throw bad('bad_key', 401);
+  pool.query('update acc_billing_links set last_used_at = now() where id = $1', [link.id]).catch(() => {});
+  req.feed = link;
+  next();
+});
+
+// Every document the customer is sent has a public link: give one to those that don't yet.
+async function feedTokens(docs) {
+  for (const d of docs) {
+    if (d && !d.public_token) {
+      d.public_token = (await pool.query(
+        'update acc_docs set public_token = coalesce(public_token, $2) where id = $1 returning public_token',
+        [d.id, crypto.randomBytes(24).toString('base64url')])).rows[0].public_token;
+    }
+  }
+}
+
+async function feedDocs(link, id = null) {
+  const p = [link.business_id, link.contact_id];
+  if (id) p.push(id);
+  const docs = (await pool.query(
+    `select d.*, (select row_to_json(r) from (select id, number, date, pay, public_token from acc_docs r
+                  where r.ref_id = d.id and r.type = 'RE' and r.status <> 'void' order by r.created_at limit 1) r) as receipt
+     from acc_docs d where d.business_id = $1 and d.contact_id = $2 and d.type = 'IV' ${id ? 'and d.id = $3' : ''}
+     order by d.date desc, d.number desc limit 36`, p)).rows;
+  await feedTokens(docs.flatMap((d) => [d, d.receipt]));
+  return docs;
+}
+
+router.get('/feed/v1/me', rateLimit(600, 60 * 60000), feedAuth, wrap(async (req, res) => {
+  const l = req.feed;
+  res.set('Cache-Control', 'no-store').json({
+    name: l.contact_name, status: l.archived ? 'inactive' : 'active', seller: l.seller,
+    plan: { name: l.plan.name, price: Number(l.plan.price).toFixed(2), prices_include_vat: l.plan.price_mode !== 'excl', monthly: l.enabled },
+  });
+}));
+
+router.get('/feed/v1/invoices', rateLimit(600, 60 * 60000), feedAuth, wrap(async (req, res) => {
+  const docs = await feedDocs(req.feed);
+  res.set('Cache-Control', 'no-store').json({ invoices: docs.map((d) => BL.feedInvoice(d, { seller: req.feed.seller, receipt: d.receipt })) });
+}));
+
+router.get('/feed/v1/invoices/:id', rateLimit(600, 60 * 60000), feedAuth, wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw bad('not_found', 404);
+  const [d] = await feedDocs(req.feed, req.params.id);
+  if (!d) throw bad('not_found', 404);
+  res.set('Cache-Control', 'no-store').json(BL.feedInvoice(d, { seller: req.feed.seller, receipt: d.receipt, detail: true }));
 }));
 
 router.use(requireUser);
@@ -1105,6 +1165,7 @@ export function startAccJobs() {
     try {
       const rows = (await pool.query("select business_id, user_id from acc_integrations where kind = 'capcourt' and enabled")).rows;
       for (const r of rows) await syncCapcourt(r.user_id, r.business_id).catch((e) => console.error('capcourt sync', r.business_id, e.message));
+      if (new Date(Date.now() + 7 * 3600e3).getUTCHours() >= 6) await billingTick();
     } catch (e) {
       console.error('acc jobs', e.message);
     }
@@ -1112,6 +1173,124 @@ export function startAccJobs() {
   setTimeout(tick, 30000);
   setInterval(tick, 60 * 60000);
   startReminderJob();
+}
+
+/* ---------- บิลรายเดือนถึงระบบของลูกค้า (billing.js, migrations/049_acc_billing_links.sql) ---------- */
+
+function blPublic(r) {
+  return {
+    id: r.id, contact_id: r.contact_id, contact_name: r.contact_name || null, key_suffix: r.key_suffix, plan: r.plan, enabled: r.enabled,
+    last_period: r.last_period, last_used_at: r.last_used_at, last_error: r.last_error, created_at: r.created_at,
+    feed_url: `${ACC_BASE()}/api/acc/feed/v1/`,
+  };
+}
+const blRows = (db, bizId) => db.query(
+  `select l.*, c.name as contact_name from acc_billing_links l left join acc_contacts c on c.id = l.contact_id
+   where l.business_id = $1 order by l.created_at`, [bizId]);
+
+biz.get('/integrations/billing', wrap(async (req, res) => {
+  const out = await tx(req, async (db) => ({
+    links: (await blRows(db, B(req))).rows,
+    history: (await db.query(
+      `select d.id, d.number, d.status, d.total, d.date, d.due_date, d.ext_id, d.contact->>'name' as contact_name,
+              (select r.number from acc_docs r where r.ref_id = d.id and r.type = 'RE' and r.status <> 'void' limit 1) as receipt
+       from acc_docs d where d.business_id = $1 and d.ext_source = 'billing' order by d.date desc, d.number desc limit 100`, [B(req)])).rows,
+  }));
+  res.json({ links: out.links.map(blPublic), history: out.history });
+}));
+
+// A new link: the plan and a key, shown this once.
+biz.post('/integrations/billing', wrap(async (req, res) => {
+  const plan = BL.cleanPlan(req.body, bangkokToday());
+  if (!plan) throw bad('bad_plan');
+  if (!isUuid(req.body?.contact_id)) throw bad('bad_contact');
+  const key = BL.newKey();
+  const row = await tx(req, async (db) => {
+    if (!(await db.query('select 1 from acc_contacts where id = $1 and business_id = $2', [req.body.contact_id, B(req)])).rowCount) throw bad('bad_contact');
+    if (plan.item_id && !(await db.query('select 1 from acc_items where id = $1 and business_id = $2', [plan.item_id, B(req)])).rowCount) plan.item_id = null;
+    const id = (await db.query(
+      `insert into acc_billing_links (business_id, contact_id, key_hash, key_suffix, plan, enabled, user_id)
+       values ($1, $2, $3, $4, $5, $6, app_uid()) returning id`,
+      [B(req), req.body.contact_id, BL.hashKey(key), key.slice(-4), plan, req.body.enabled !== false])).rows[0].id;
+    return (await blRows(db, B(req))).rows.find((r) => r.id === id);
+  });
+  res.json({ link: blPublic(row), key });
+}));
+
+biz.put('/integrations/billing/:id', wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw bad('not_found', 404);
+  const row = await tx(req, async (db) => {
+    const cur = (await db.query('select * from acc_billing_links where id = $1 and business_id = $2', [req.params.id, B(req)])).rows[0];
+    if (!cur) throw bad('not_found', 404);
+    const plan = req.body?.plan ? BL.cleanPlan({ ...cur.plan, ...req.body.plan }, bangkokToday()) : cur.plan;
+    if (!plan) throw bad('bad_plan');
+    // The person who last changed it is the one the monthly job issues as.
+    await db.query('update acc_billing_links set plan = $2, enabled = $3, user_id = app_uid(), last_error = null where id = $1',
+      [cur.id, plan, req.body?.enabled !== undefined ? !!req.body.enabled : cur.enabled]);
+    return (await blRows(db, B(req))).rows.find((r) => r.id === cur.id);
+  });
+  res.json({ link: blPublic(row) });
+}));
+
+// A new key; the old one stops working at once.
+biz.post('/integrations/billing/:id/key', wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw bad('not_found', 404);
+  const key = BL.newKey();
+  const n = await tx(req, async (db) => (await db.query('update acc_billing_links set key_hash = $3, key_suffix = $4 where id = $1 and business_id = $2',
+    [req.params.id, B(req), BL.hashKey(key), key.slice(-4)])).rowCount);
+  if (!n) throw bad('not_found', 404);
+  res.json({ key });
+}));
+
+biz.delete('/integrations/billing/:id', wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw bad('not_found', 404);
+  await tx(req, (db) => db.query('delete from acc_billing_links where id = $1 and business_id = $2', [req.params.id, B(req)]));
+  res.json({ ok: true });
+}));
+
+// Issue the month that is due now (the hourly job does the same), even if monthly issuing is off.
+biz.post('/integrations/billing/:id/issue', rateLimit(60, 60 * 60000), wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw bad('not_found', 404);
+  res.json({ result: await issueBilling(req.user.id, B(req), req.params.id, { force: true }) });
+}));
+
+// Issues the invoice for the month due today, once. Returns { issued, period, total } or { skipped }.
+export async function issueBilling(userId, bizId, linkId, { today = bangkokToday(), force = false } = {}) {
+  return asUser(userId, async (db) => {
+    const bz = (await db.query('select b.*, m.role from acc_businesses b join acc_members m on m.business_id = b.id and m.user_id = app_uid() where b.id = $1', [bizId])).rows[0];
+    const link = (await db.query('select * from acc_billing_links where id = $1 and business_id = $2 for update', [linkId, bizId])).rows[0];
+    if (!bz || !link) throw bad('not_found', 404);
+    if (bz.role === 'viewer') throw bad('forbidden', 403);
+    if (!link.enabled && !force) return { skipped: 'off' };
+    const period = BL.duePeriod(link.plan, today, link.last_period);
+    if (!period) return { skipped: 'nothing_due' };
+    const req = { user: { id: userId }, biz: bz };
+    const item = link.plan.item_id ? (await db.query('select id, name, account from acc_items where id = $1 and business_id = $2', [link.plan.item_id, bizId])).rows[0] : null;
+    const d = await buildDoc(db, req, BL.invoiceBody(link.plan, period, { contactId: link.contact_id, vatRegistered: bz.vat_registered, today, item }), null);
+    const prefix = bz.settings?.prefixes?.IV || DEFAULT_PREFIX.IV;
+    const number = await nextNumber(db, bizId, prefix, d.date);
+    const doc = (await db.query(
+      `insert into acc_docs (business_id, number, created_by, ext_source, ext_id, public_token, ${COLS.join(', ')})
+       values ($1, $2, app_uid(), 'billing', $3, $4, ${COLS.map((_, i) => `$${i + 5}`).join(', ')})
+       on conflict do nothing returning *`,
+      [bizId, number, `${link.id}:${period}`, crypto.randomBytes(24).toString('base64url'), ...COLS.map((k) => val(k, d[k]))])).rows[0];
+    await db.query('update acc_billing_links set last_period = $2, last_error = null where id = $1', [link.id, period]);
+    if (!doc) return { skipped: 'already_issued', period };
+    await afterSave(db, req, doc);
+    return { issued: doc.number, period, total: doc.total };
+  });
+}
+
+async function billingTick() {
+  const rows = (await pool.query('select id, business_id, user_id from acc_billing_links where enabled')).rows;
+  for (const r of rows) {
+    try {
+      await issueBilling(r.user_id, r.business_id, r.id);
+    } catch (e) {
+      console.error('billing link', r.id, e.message);
+      await pool.query('update acc_billing_links set last_error = $2 where id = $1', [r.id, String(e.message).slice(0, 300)]).catch(() => {});
+    }
+  }
 }
 
 /* ---------- คลังเอกสาร: folders and link cards (migrations/046_acc_library.sql) ---------- */

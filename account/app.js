@@ -34,6 +34,7 @@
     doc_void: 'เอกสารถูกยกเลิกแล้ว', unbalanced: 'ยอดเดบิตและเครดิตต้องเท่ากัน', debit_and_credit: 'บรรทัดหนึ่งใส่ได้แค่เดบิตหรือเครดิต',
     unknown_account: 'มีรหัสบัญชีที่ไม่อยู่ในผังบัญชี', account_in_use: 'บัญชีนี้มีรายการหรือระบบใช้อยู่ ลบหรือเปลี่ยนหมวดไม่ได้',
     bad_pay_account: 'เลือกบัญชีเงินสดหรือธนาคาร', negative_total: 'ยอดรวมติดลบไม่ได้', confirm_name: 'พิมพ์ชื่อกิจการให้ตรงเพื่อยืนยัน',
+    bad_plan: 'กรอกชื่อรายการและค่าบริการต่อเดือน',
     capcourt_key: 'รหัสเชื่อมต่อ CapCourt ไม่ถูกต้องหรือถูกยกเลิก', capcourt_down: 'ติดต่อ CapCourt ไม่ได้ ลองใหม่อีกครั้ง', bad_url: 'ที่อยู่ต้องขึ้นต้นด้วย https://', bad_folder: 'ไม่พบโฟลเดอร์ หรือย้ายโฟลเดอร์เข้าไปในตัวเองไม่ได้',
     too_large: 'ไฟล์ใหญ่เกินไป', forbidden: 'ไม่มีสิทธิ์ทำรายการนี้', not_found: 'ไม่พบข้อมูล', too_many_requests: 'ลองใหม่อีกครั้งในอีกสักครู่',
     google_mismatch: 'อีเมลนี้ผูกกับบัญชี Google อื่นอยู่', bad_role: 'กรุณาเลือกตำแหน่ง', already_member: 'อีเมลนี้เป็นผู้ใช้งานในกิจการนี้อยู่แล้ว',
@@ -3459,8 +3460,9 @@
 
   async function viewIntegrations(main, which) {
     if (which === 'capcourt') return viewCapcourt(main);
+    if (which === 'billing') return viewBilling(main);
     if (which === 'ai') { location.replace('#/ai'); return; }
-    const [{ integration: cc }, ai] = await Promise.all([get('/integrations/capcourt'), api('GET', '/acc/ai').catch(() => null)]);
+    const [{ integration: cc }, ai, bl] = await Promise.all([get('/integrations/capcourt'), api('GET', '/acc/ai').catch(() => null), get('/integrations/billing').catch(() => ({ links: [] }))]);
     main.innerHTML = `<div class="page-h"><div><h1>เชื่อมต่อระบบ</h1><div class="sub">ให้ระบบอื่นออกเอกสารในกิจการนี้ให้อัตโนมัติ</div></div></div>
       <div class="grid" style="max-width:860px">
         <a class="card card-pad int-card" href="#/reminders">${CENTEL_MARK}<div style="flex:1"><h2 style="margin:0 0 2px">แอป Centel</h2>
@@ -3468,6 +3470,9 @@
         <a class="card card-pad int-card" href="#/ai">${AI_LOGO}<div style="flex:1"><h2 style="margin:0 0 2px">Claude และ ChatGPT</h2>
           <div class="muted">ให้ AI อ่านเอกสาร ผู้ติดต่อ และรายงานของกิจการ และออกใบเสนอราคา ใบแจ้งหนี้ ใบเสร็จ หรือบันทึกค่าใช้จ่ายให้ โดยต้องให้คุณยืนยันก่อนทุกครั้ง</div>
           <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">${ai?.apps.length ? `<span class="chip good">เชื่อมต่อแล้ว</span>${ai.apps.map((a) => `<span class="chip">${esc(a.name)}</span>`).join('')}` : '<span class="chip">ยังไม่เชื่อมต่อ</span>'}<span class="chip mono">${esc(ai?.url.replace(/^https?:\/\//, '') || 'account.centel.app/mcp')}</span></div></div><span class="muted nowrap">ตั้งค่า ›</span></a>
+        <a class="card card-pad int-card" href="#/integrations/billing">${BL_LOGO}<div style="flex:1"><h2 style="margin:0 0 2px">บิลรายเดือนถึงระบบของลูกค้า</h2>
+          <div class="muted">ออกใบแจ้งหนี้ค่าบริการรายเดือนให้ลูกค้าอัตโนมัติทุกวันที่ 1 และให้ระบบของลูกค้า (เช่น ทิพย์สิริ) แสดงบิล ลิงก์ชำระ QR พร้อมเพย์ และใบเสร็จ</div>
+          <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">${bl.links.length ? `<span class="chip good">${bl.links.length} ลูกค้า</span>${bl.links.slice(0, 4).map((l) => `<span class="chip">${esc(l.contact_name || '')}</span>`).join('')}` : '<span class="chip">ยังไม่ได้ตั้ง</span>'}</div></div><span class="muted nowrap">ตั้งค่า ›</span></a>
         <a class="card card-pad int-card" href="#/integrations/capcourt">${CC_LOGO}<div style="flex:1"><h2 style="margin:0 0 2px">CapCourt Admin</h2>
           <div class="muted">ออกใบแจ้งหนี้รายเดือนให้สนามที่ใช้บริการ CapCourt อัตโนมัติทุกวันที่ 1 ออกใบเสร็จ/ใบกำกับภาษีเมื่ออนุมัติการชำระ แล้วแจ้งผลกลับไปที่ CapCourt</div>
           <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">${cc ? `<span class="chip good">เชื่อมต่อแล้ว</span><span class="chip">${esc(cc.base_url.replace(/^https?:\/\//, ''))}</span><span class="chip">${cc.settings.venues.length} สนาม</span>` : '<span class="chip">ยังไม่เชื่อมต่อ</span>'}</div></div><span class="muted nowrap">ตั้งค่า ›</span></a>
@@ -3524,6 +3529,122 @@
       const rm = e.target.closest('[data-remove]');
       if (!rm || !confirm(`ยกเลิกการเชื่อมต่อ ${rm.dataset.name}? AI จะเข้าถึงบัญชีนี้ไม่ได้อีก จนกว่าจะเชื่อมใหม่`)) return;
       try { await api('DELETE', `/acc/ai/apps/${rm.dataset.remove}`); toast('ยกเลิกการเชื่อมต่อแล้ว'); render(); } catch (err) { fail(err); }
+    });
+  }
+
+  /* ----- บิลรายเดือนถึงระบบของลูกค้า (server/src/acc/billing.js) -----
+     One link per customer: a fixed monthly fee issued as an invoice once a month, and a key the
+     customer's own system uses to show those bills (with the payment link and the receipt). */
+  const BL_LOGO = '<span class="int-logo" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4M8 14h4M8 17h7"/></svg></span>';
+  const blMonth = (ym) => (ym ? T.thDate(`${ym}-01`).replace(/^1\s+/, '') : '-');
+  const blPlanText = (p) => `${money(p.price)} ${p.price_mode === 'incl' ? 'รวม VAT' : '+ VAT'} · ครบกำหนด ${p.due_days} วัน · ${p.timing === 'before' ? 'วันที่ 1 ออกบิลของเดือนนั้น' : 'วันที่ 1 ออกบิลของเดือนก่อน'} · เริ่ม ${blMonth(p.start)}`;
+
+  function blForm(l = null) {
+    const p = l?.plan || { name: 'ค่าบริการระบบรายเดือน', price: '', price_mode: 'incl', due_days: 7, timing: 'after', start: T.today().slice(0, 7) };
+    const customers = S.boot.contacts.filter((c) => !c.archived && c.kind !== 'vendor');
+    const items = S.boot.items.filter((i) => !i.archived);
+    return `<div class="grid g2">
+      ${l ? `<div class="field span2"><span>ลูกค้า</span><b>${esc(l.contact_name || '')}</b></div>` : `<label class="field span2"><span>ลูกค้า</span><select name="contact_id"><option value="">เลือกลูกค้า</option>${customers.map((c) => `<option value="${c.id}">${esc(c.name)}${c.tax_id ? ` · ${esc(c.tax_id)}` : ''}</option>`).join('')}</select>
+        <small>ยังไม่มีในรายชื่อ? เพิ่มที่หน้า <a class="link" href="#/contacts">ผู้ติดต่อ</a> ก่อน</small></label>`}
+      <label class="field span2"><span>ชื่อรายการในใบแจ้งหนี้</span><input type="text" name="name" value="${esc(p.name)}" maxlength="200"><small>ต่อท้ายด้วยเดือน เช่น "${esc(p.name)} 11/2026"</small></label>
+      <label class="field"><span>ค่าบริการต่อเดือน (บาท)</span><input type="text" name="price" inputmode="decimal" value="${esc(p.price)}"></label>
+      <label class="field"><span>ราคา</span><select name="price_mode"><option value="incl" ${p.price_mode === 'incl' ? 'selected' : ''}>รวม VAT แล้ว</option><option value="excl" ${p.price_mode === 'excl' ? 'selected' : ''}>ยังไม่รวม VAT</option></select></label>
+      <label class="field"><span>ออกบิลวันที่ 1 สำหรับ</span><select name="timing"><option value="after" ${p.timing !== 'before' ? 'selected' : ''}>เดือนที่ผ่านมา (ใช้ก่อนจ่ายทีหลัง)</option><option value="before" ${p.timing === 'before' ? 'selected' : ''}>เดือนที่เริ่ม (จ่ายล่วงหน้า)</option></select></label>
+      <label class="field"><span>เริ่มคิดค่าบริการเดือน</span><input name="start" type="month" value="${esc(p.start)}"></label>
+      <label class="field"><span>ครบกำหนดชำระ (วันหลังออกบิล)</span><input type="text" name="due_days" inputmode="numeric" value="${esc(p.due_days)}"></label>
+      <label class="field"><span>สินค้า / บริการ (บัญชีรายได้)</span><select name="item_id"><option value="">ไม่ระบุ (บัญชีรายได้เริ่มต้น)</option>${items.map((i) => `<option value="${i.id}" ${p.item_id === i.id ? 'selected' : ''}>${esc(i.name)}${i.account ? ` · ${esc(i.account)}` : ''}</option>`).join('')}</select></label>
+    </div>`;
+  }
+
+  function blKeyDialog(key, title = 'รหัสเชื่อมต่อสำหรับระบบของลูกค้า') {
+    return dialog({
+      title, ok: 'เสร็จแล้ว', cancel: '',
+      body: `<p style="margin-top:0">คัดลอกรหัสนี้ไปวางในระบบของลูกค้า (เช่น ทิพย์สิริ › บิลค่าบริการระบบ › การเชื่อมต่อ) <b>รหัสนี้แสดงครั้งเดียว</b> ถ้าหายให้สร้างรหัสใหม่</p>
+        <div class="ai-url"><code class="mono" translate="no" style="word-break:break-all">${esc(key)}</code><button class="btn primary" data-copy>คัดลอก</button></div>
+        <p class="muted" style="font-size:13px;margin-bottom:0">รหัสนี้ใช้อ่านใบแจ้งหนี้และใบเสร็จของลูกค้ารายนี้รายเดียวเท่านั้น แก้ไขหรือออกเอกสารไม่ได้</p>`,
+      onOpen: (el) => { $('[data-copy]', el).onclick = () => copyText(key); },
+    });
+  }
+
+  async function viewBilling(main) {
+    const { links, history } = await get('/integrations/billing');
+    const errText = (e) => ERR[e] || e;
+    main.innerHTML = `<div class="page-h"><div><div class="muted" style="font-size:13px"><a class="link" href="#/integrations">เชื่อมต่อระบบ</a> ›</div><h1>บิลรายเดือนถึงระบบของลูกค้า</h1>
+        <div class="sub">ออกใบแจ้งหนี้ค่าบริการรายเดือนให้ลูกค้าอัตโนมัติ แล้วให้ระบบของลูกค้าแสดงบิล ลิงก์ชำระ (QR พร้อมเพย์ / PDF) และใบเสร็จ</div></div>
+        <div class="actions"><button class="btn primary" data-new>+ เพิ่มลูกค้า</button></div></div>
+      <div class="grid" style="max-width:860px">
+        ${links.length ? links.map((l) => `<div class="card card-pad" data-link="${l.id}">
+          <div style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap">${BL_LOGO}<div style="flex:1;min-width:220px">
+            <h2 style="margin:0 0 2px">${esc(l.contact_name || 'ลูกค้า')}</h2>
+            <div><b>${esc(l.plan.name)}</b></div><div class="muted" style="font-size:13px">${esc(blPlanText(l.plan))}</div>
+            <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">
+              <span class="chip ${l.enabled ? 'good' : ''}">${l.enabled ? 'ออกบิลทุกเดือน' : 'หยุดออกบิล'}</span>
+              <span class="chip">บิลล่าสุด ${esc(l.last_period ? blMonth(l.last_period) : 'ยังไม่มี')}</span>
+              <span class="chip ${l.last_used_at ? 'info' : 'warn'}">${l.last_used_at ? `ระบบลูกค้าดึงบิลล่าสุด ${esc(thDateTime(l.last_used_at))}` : 'ระบบลูกค้ายังไม่เคยดึงบิล'}</span>
+              <span class="chip mono">cab_…${esc(l.key_suffix)}</span>
+              ${l.last_error ? `<span class="chip bad">${esc(errText(l.last_error))}</span>` : ''}</div></div></div>
+          <div class="actions" style="margin-top:12px;justify-content:flex-start;flex-wrap:wrap">
+            <button class="btn sm" data-edit>แก้ไข</button><button class="btn sm" data-issue>ออกบิลเดือนนี้ตอนนี้</button>
+            <button class="btn sm" data-toggle>${l.enabled ? 'หยุดออกบิล' : 'เปิดออกบิลทุกเดือน'}</button><button class="btn sm" data-rekey>สร้างรหัสใหม่</button>
+            <span style="flex:1"></span><button class="btn sm ghost danger" data-del>ลบ</button></div></div>`).join('')
+        : `<div class="card card-pad"><div class="empty">ยังไม่มีลูกค้าที่ตั้งบิลรายเดือน กด "+ เพิ่มลูกค้า" เพื่อเริ่ม</div></div>`}
+
+        <div class="card card-pad"><h2>ทำงานอย่างไร</h2>
+          <ol class="cc-flow">
+            <li><b>วันที่ 1 หลัง 06:00</b> ระบบออก<b>ใบแจ้งหนี้</b>ค่าบริการของแต่ละลูกค้าให้เอง เดือนละครั้ง (ไม่ซ้ำ)</li>
+            <li>ระบบของลูกค้าที่วางรหัสเชื่อมต่อไว้ จะเห็นบิลทุกใบที่ออกให้ลูกค้ารายนั้น (รวมใบแจ้งหนี้ที่ออกเองด้วยมือ) มีปุ่มเปิดลิงก์ใบแจ้งหนี้ที่มี QR พร้อมเพย์ผูกยอดและ PDF</li>
+            <li>ได้รับเงินแล้ว ออก<b>ใบเสร็จรับเงิน/ใบกำกับภาษี</b>จากใบแจ้งหนี้ตามปกติ ระบบของลูกค้าจะเปลี่ยนเป็น "ชำระแล้ว" และเปิดใบเสร็จได้เอง</li>
+          </ol>
+          <p class="muted" style="font-size:13px;margin-bottom:0">ที่อยู่ API สำหรับนักพัฒนา: <code class="mono">${esc(links[0]?.feed_url || `${location.origin}/api/acc/feed/v1/`)}</code> (Authorization: Bearer cab_…)</p></div>
+
+        <div class="card card-pad"><h2>ใบแจ้งหนี้รายเดือนที่ออกแล้ว</h2>
+          <div class="tbl-wrap"><table class="tbl"><thead><tr><th>วันที่</th><th>ลูกค้า</th><th>รอบ</th><th class="num">ยอด</th><th>เอกสาร</th></tr></thead><tbody>
+          ${history.length ? history.map((h) => `<tr class="click" data-doc="${h.id}"><td class="nowrap">${T.thDate(h.date)}</td><td>${esc(h.contact_name || '')}</td><td class="nowrap">${esc(blMonth(String(h.ext_id || '').slice(-7)))}</td><td class="num"><b>${money(h.total)}</b></td>
+            <td><span class="dot ${statusTone(h.status, 'IV')}"></span><span class="doc-no">${esc(h.number)}</span>${h.receipt ? ` → <span class="doc-no">${esc(h.receipt)}</span>` : ''}
+              <div style="margin-top:4px"><span class="chip ${h.status === 'paid' ? 'good' : h.status === 'void' ? 'bad' : 'warn'}">${esc(T.statusName('IV', h.status))}</span></div></td></tr>`).join('')
+            : '<tr><td colspan="5"><div class="empty">ยังไม่มี</div></td></tr>'}
+          </tbody></table></div></div>
+      </div>`;
+
+    const planOf = (el) => { const v = formData(el); return { name: v.name, price: v.price.replace(/,/g, ''), price_mode: v.price_mode, timing: v.timing, start: v.start, due_days: v.due_days, item_id: v.item_id || null }; };
+    $('[data-new]', main).onclick = async () => {
+      const made = await dialog({
+        title: 'ตั้งบิลรายเดือนให้ลูกค้า', ok: 'สร้าง', wide: true, body: blForm(),
+        onOk: async (el) => { const v = formData(el); return post('/integrations/billing', { contact_id: v.contact_id, ...planOf(el) }); },
+      });
+      if (!made) return;
+      await blKeyDialog(made.key);
+      render();
+    };
+    main.addEventListener('click', async (e) => {
+      const tr = e.target.closest('[data-doc]');
+      if (tr) { location.hash = `#/doc/${tr.dataset.doc}`; return; }
+      const card = e.target.closest('[data-link]');
+      const btn = e.target.closest('button');
+      if (!card || !btn) return;
+      const l = links.find((x) => x.id === card.dataset.link);
+      const P = `/integrations/billing/${l.id}`;
+      try {
+        if (btn.matches('[data-edit]')) {
+          const ok = await dialog({ title: `แก้ไขบิลรายเดือน · ${l.contact_name || ''}`, wide: true, body: blForm(l), onOk: (el) => put(P, { plan: planOf(el) }) });
+          if (ok) { toast('บันทึกแล้ว'); render(); }
+        } else if (btn.matches('[data-issue]')) {
+          btn.disabled = true;
+          const { result } = await post(`${P}/issue`);
+          toast(result.issued ? `ออกใบแจ้งหนี้ ${result.issued} แล้ว` : result.skipped === 'nothing_due' ? 'ยังไม่มีบิลที่ถึงรอบ หรือออกเดือนนี้ไปแล้ว' : 'ออกบิลเดือนนี้ไปแล้ว');
+          render();
+        } else if (btn.matches('[data-toggle]')) {
+          await put(P, { enabled: !l.enabled }); render();
+        } else if (btn.matches('[data-rekey]')) {
+          if (!(await confirmBox('สร้างรหัสใหม่?', 'รหัสเดิมจะใช้ไม่ได้ทันที ต้องนำรหัสใหม่ไปวางในระบบของลูกค้าอีกครั้ง', 'สร้างรหัสใหม่'))) return;
+          const { key } = await post(`${P}/key`);
+          await blKeyDialog(key, 'รหัสเชื่อมต่อใหม่');
+          render();
+        } else if (btn.matches('[data-del]')) {
+          if (!(await confirmBox('ลบบิลรายเดือนนี้?', 'หยุดออกบิลและรหัสเชื่อมต่อใช้ไม่ได้อีก ใบแจ้งหนี้ที่ออกไปแล้วยังอยู่', 'ลบ'))) return;
+          await api('DELETE', A(P)); toast('ลบแล้ว'); render();
+        }
+      } catch (err) { fail(err); btn.disabled = false; }
     });
   }
 
