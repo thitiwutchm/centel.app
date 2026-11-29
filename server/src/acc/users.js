@@ -310,6 +310,19 @@ export async function guard(req) {
       if (write || sub) { if (p[DOC_AREA[t]] < 2) deny(); } else if (!req.docTypes.includes(t)) deny();
       return;
     }
+    // Drafts an AI app wrote (acc_drafts): seen and handled by whoever may issue that type.
+    case 'drafts': {
+      req.docTypes = docTypesFor(p);
+      if (!id) {
+        if (write) { const a = DOC_AREA[req.body?.type]; if (!a || p[a] < 2) deny(); }
+        return;
+      }
+      if (!isUuid(id)) return;
+      const t = (await pool.query('select type from acc_drafts where id = $1 and business_id = $2', [id, req.biz.id])).rows[0]?.type;
+      if (!t) return;
+      if (write) { if (p[DOC_AREA[t]] < 2) deny(); } else if (!req.docTypes.includes(t)) deny();
+      return;
+    }
     default: if (write && !any('settings')) deny();
   }
 }

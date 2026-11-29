@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import express from 'express';
 import { pool, asUser } from '../db.js';
 import { bearer, cors, ACC_BASE } from '../oauth.js';
@@ -6,6 +8,7 @@ import { ToolError, fail } from '../mcpcore.js';
 import { argsHash } from '../mcpwrite.js';
 import { REPORTS } from './reports.js';
 import { ROLES } from './users.js';
+import { putReceipt, storageEnabled } from '../storage.js';
 import accRoutes from './routes.js';
 
 /* account.centel.app as a remote MCP server (Streamable HTTP, stateless, JSON only), so
@@ -375,6 +378,94 @@ function previewOf(b, built, x) {
     notes: d.notes || undefined,
   };
 }
+
+/* ---------- Files sent from the chat (ChatGPT's openai/fileParams) ----------
+   ChatGPT hands a file the person attached in the chat to a tool as { download_url, file_id,
+   mime_type?, file_name? } when the tool lists that argument in _meta["openai/fileParams"].
+   We fetch it once (https, public addresses only, 10 MB), check it really is a picture or a
+   PDF, and keep it in the receipts bucket as acc/<business>/<uuid>.<ext>, like a scanned bill. */
+
+const FILE_MAX = 10 * 1024 * 1024;
+const fileArg = {
+  type: 'object',
+  description: 'The bill / receipt picture or PDF the user attached in this chat. It is kept on the draft so the person can check it against the original.',
+  properties: {
+    download_url: { type: 'string' }, file_id: { type: 'string' },
+    mime_type: { type: 'string' }, file_name: { type: 'string' },
+  },
+  required: ['download_url'],
+  additionalProperties: true,
+};
+const urlArg = { type: 'string', description: 'Instead of bill_file: an https link to the bill picture or PDF.' };
+
+function privateIp(ip) {
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  }
+  const v = ip.toLowerCase();
+  if (v.startsWith('::ffff:')) return privateIp(v.slice(7));
+  return v === '::1' || v === '::' || v.startsWith('fc') || v.startsWith('fd') || v.startsWith('fe80');
+}
+
+async function checkHost(u) {
+  if (process.env.ACC_FILE_ALLOW_PRIVATE === '1') return;
+  if (u.protocol !== 'https:') fail('The file link must be https.');
+  const addrs = await dns.lookup(u.hostname, { all: true }).catch(() => []);
+  if (!addrs.length || addrs.some((x) => privateIp(x.address))) fail('The file link cannot be reached.');
+}
+
+function sniff(buf) {
+  const head = buf.subarray(0, 16);
+  if (head[0] === 0xff && head[1] === 0xd8) return ['image/jpeg', 'jpg'];
+  if (head.subarray(0, 4).toString('hex') === '89504e47') return ['image/png', 'png'];
+  if (head.subarray(0, 4).toString() === 'RIFF' && head.subarray(8, 12).toString() === 'WEBP') return ['image/webp', 'webp'];
+  if (head.subarray(0, 4).toString() === '%PDF') return ['application/pdf', 'pdf'];
+  if (head.subarray(4, 8).toString() === 'ftyp' && /^(heic|heix|mif1|msf1|hevc)$/.test(head.subarray(8, 12).toString())) return ['image/heic', 'heic'];
+  return null;
+}
+
+// The file argument → its bytes, or a reason it could not be used (the draft is kept either way).
+export async function downloadFile(file, link) {
+  const raw = file && typeof file === 'object' ? file.download_url : typeof file === 'string' ? file : link;
+  if (!raw) return { error: 'no file was sent' };
+  let u;
+  try { u = new URL(String(raw)); } catch { return { error: 'the file did not come through from the chat app (it sent no download link; ChatGPT\'s phone app sometimes does this)' }; }
+  try {
+    for (let hop = 0; hop < 4; hop++) {
+      await checkHost(u);
+      const res = await fetch(u, { redirect: 'manual', signal: AbortSignal.timeout(20000) });
+      if (res.status >= 300 && res.status < 400 && res.headers.get('location')) { u = new URL(res.headers.get('location'), u); continue; }
+      if (!res.ok) return { error: `the file link answered ${res.status} (it may have expired)` };
+      if (Number(res.headers.get('content-length')) > FILE_MAX) return { error: 'the file is larger than 10 MB' };
+      const chunks = []; let size = 0;
+      for await (const c of res.body) { size += c.length; if (size > FILE_MAX) return { error: 'the file is larger than 10 MB' }; chunks.push(c); }
+      const buf = Buffer.concat(chunks);
+      const kind = sniff(buf);
+      if (!kind) return { error: 'the file is not a picture (JPEG, PNG, WebP, HEIC) or a PDF' };
+      return { buf, type: kind[0], ext: kind[1], name: (file && typeof file === 'object' && file.file_name) || null };
+    }
+    return { error: 'the file link redirects too many times' };
+  } catch (e) {
+    if (e instanceof ToolError) return { error: e.message };
+    return { error: 'the file could not be downloaded' };
+  }
+}
+
+// Downloads the file and puts it on the draft. Answers what happened, for the AI to tell.
+async function attachToDraft(ctx, b, draftId, file, link) {
+  if (!file && !link) return undefined;
+  if (!storageEnabled) return { saved: false, reason: 'file storage is off on this server' };
+  const f = await downloadFile(file, link);
+  if (f.error) return { saved: false, reason: f.error };
+  const key = `acc/${b.id}/${crypto.randomUUID()}.${f.ext}`;
+  await putReceipt(key, f.buf, f.type);
+  await ctx.call('POST', P(b, `/drafts/${draftId}/attachment`), { body: { attachment: key } });
+  return { saved: true, type: f.type, bytes: f.buf.length, name: f.name || undefined };
+}
+
+const draftLink = (id) => `${ACC_BASE()}/#/draft/${id}`;
 
 /* ---------- Tools ---------- */
 
@@ -787,6 +878,63 @@ const TOOLS = [
   },
 ];
 
+/* Drafts: what an AI app should normally do with a bill the user sends. Nothing is numbered or
+   posted, so no confirmation round is needed; the person checks and saves it in the app. */
+{
+  const doc = TOOLS.find((t) => t.name === 'create_document');
+  const { confirm_token: _c, status: _s, ...props } = doc.inputSchema.properties;
+  const at = TOOLS.indexOf(doc);
+  TOOLS.splice(at, 0, {
+    name: 'create_draft',
+    title: 'Save a draft document',
+    scope: 'acc.write',
+    idempotent: true,
+    fileParams: ['bill_file'],
+    description: 'Save a quotation, invoice, receipt or expense (EX) as a draft (แบบร่าง) in Centel Account. A draft has no document number and does not touch the books: the user opens it in the app, checks it against the attached bill and saves it. This is the usual way to record an expense from a bill the user shares: read the bill, then call this with type EX, the vendor, lines, VAT and the vendor\'s bill number, and pass the bill picture or PDF the user attached as bill_file. Same fields as create_document. Answers with the draft, its totals and a link to open it.',
+    inputSchema: {
+      type: 'object',
+      properties: { ...props, bill_file: fileArg, bill_url: urlArg },
+      required: ['type'],
+      additionalProperties: false,
+    },
+    run: async (ctx, a) => {
+      const { bill_file: file, bill_url: link, idempotency_key: _k, ...args } = a;
+      const x = await docBody(ctx, args);
+      const { draft, preview } = await ctx.call('POST', P(x.b, '/drafts'), { body: { type: x.body.type, doc: x.body } });
+      const attachment = await attachToDraft(ctx, x.b, draft.id, file, link);
+      return {
+        status: 'draft_saved', business: x.b.name, draftId: draft.id,
+        draft: previewOf(x.b, preview, x), attachment,
+        openInApp: draftLink(draft.id),
+        note: 'Saved as a draft only: no number yet and nothing posted to the books. The user opens the link, checks it and taps บันทึก to issue it.'
+          + (attachment && !attachment.saved ? ` The bill file was not attached (${attachment.reason}); the user can add it when opening the draft, or send it again with attach_file.` : ''),
+      };
+    },
+  }, {
+    name: 'attach_file',
+    title: 'Attach a bill to a draft',
+    scope: 'acc.write',
+    idempotent: true,
+    fileParams: ['bill_file'],
+    description: 'Attach the bill / receipt picture or PDF the user shared in the chat to a draft made with create_draft (draft_id from its answer).',
+    inputSchema: {
+      type: 'object',
+      properties: { business: bizArg, draft_id: { type: 'string', description: 'draftId from create_draft.' }, bill_file: fileArg, bill_url: urlArg },
+      required: ['draft_id'],
+      additionalProperties: false,
+    },
+    run: async (ctx, a) => {
+      const b = await ctx.biz(a.business);
+      if (!isUuid(a.draft_id)) fail('draft_id is the draftId from create_draft.');
+      await ctx.call('GET', P(b, `/drafts/${a.draft_id}`));
+      if (!a.bill_file && !a.bill_url) fail('Pass bill_file (the file the user attached) or bill_url.');
+      const attachment = await attachToDraft(ctx, b, a.draft_id, a.bill_file, a.bill_url);
+      if (!attachment.saved) fail(`The file was not attached: ${attachment.reason}. The user can add it in the app: ${draftLink(a.draft_id)}`);
+      return { status: 'attached', draftId: a.draft_id, attachment, openInApp: draftLink(a.draft_id) };
+    },
+  });
+}
+
 async function payBody(ctx, a) {
   const b = await ctx.biz(a.business);
   const d = await findDoc(ctx, b, a.document);
@@ -802,6 +950,7 @@ const INSTRUCTIONS = [
   'Centel Account (account.centel.app) is a Thai SME accounting app: quotations (QT), invoices (IV), receipts / tax invoices (RE) and expenses (EX), customers and vendors, products, a double-entry ledger, VAT (ภ.พ.30) and withholding tax (50 ทวิ, ภ.ง.ด.3/53) reports.',
   'A person can belong to several businesses; pass business when they have more than one (list_businesses). What they can see and do follows their position in each business.',
   'Money is Thai baht. Dates are YYYY-MM-DD in Thailand time; list_businesses returns today.',
+  'When the user shares a bill, receipt or tax invoice to record, or asks for a draft, use create_draft (type EX for a purchase bill) and pass the attached file as bill_file: it saves a draft with no number that the user checks and saves in the app. Use create_document only when the user asks to issue the document now.',
   'Issuing, paying or voiding a document answers first with status "needs_confirmation", a preview and a confirm_token. Show the preview (lines, VAT, withholding tax, total), wait for the user to clearly say yes, then call again with exactly the same arguments plus confirm_token. Never confirm on the user\'s behalf. If they want changes, call again without the token for a new preview.',
   'Never say a document was issued, paid or voided unless the answer\'s status says so (created / updated / voided). Send a fresh idempotency_key (UUID) per request on create calls. Issued documents cannot be deleted, only voided.',
   'Usual flow: quotation → invoice (from_document = the QT) → receipt (type RE, from_document = the IV). Answer in the user\'s language (usually Thai).',
@@ -815,7 +964,9 @@ async function runTool(tool, a, user) {
   const ctx = makeCtx(user);
   if (!tool.scope) return tool.run(ctx, a);
   const name = `acc.${tool.name}`;
-  const hash = argsHash(name, a);
+  // A file's download link changes between retries of the same call, so it is not part of the hash.
+  const hashed = tool.fileParams ? Object.fromEntries(Object.entries(a).filter(([k]) => !tool.fileParams.includes(k))) : a;
+  const hash = argsHash(name, hashed);
   const db = (fn) => asUser(user.id, fn);
   const key = a.idempotency_key;
   if (key != null) {
@@ -894,9 +1045,11 @@ async function handle(msg, user) {
     }
     case 'ping': return rpcOk(id, {});
     case 'tools/list':
-      return rpcOk(id, { tools: TOOLS.map(({ name, title, description, inputSchema, scope, destructive }) => ({
+      return rpcOk(id, { tools: TOOLS.map(({ name, title, description, inputSchema, scope, destructive, idempotent, fileParams }) => ({
         name, title, description, inputSchema,
-        annotations: { title, ...(scope ? { ...WRITE, destructiveHint: !!destructive } : RO) },
+        annotations: { title, ...(scope ? { ...WRITE, destructiveHint: !!destructive, idempotentHint: !!idempotent } : RO) },
+        // ChatGPT (Apps SDK): these arguments take a file the user attached in the chat.
+        ...(fileParams ? { _meta: { 'openai/fileParams': fileParams } } : {}),
       })) });
     case 'resources/list': return rpcOk(id, { resources: [] });
     case 'resources/templates/list': return rpcOk(id, { resourceTemplates: [] });
