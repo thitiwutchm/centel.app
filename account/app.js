@@ -375,7 +375,7 @@
     const { parts, q } = parseHash();
     if (!parts[0] || parts[0] === 'invite') { location.replace(`#/${homeRoute()}`); return; }
     const r = parts[0];
-    const key = r === 'new' && q.get('scan') ? 'scan' : r === 'docs' || r === 'new' ? `docs/${parts[1] || 'IV'}` : r === 'doc' || r === 'edit' ? null
+    const key = r === 'new' && q.get('scan') ? 'scan' : r === 'docs' || r === 'new' ? `docs/${parts[1] || 'IV'}` : r === 'doc' || r === 'edit' || r === 'draft' ? null
       : r === 'report' ? (NAV_VAT.some(([k]) => k === `report/${parts[1]}`) ? `report/${parts[1]}` : 'reports')
         : r === 'vat' ? `vat/${parts[1] === 'returns' ? 'returns' : 'purchases'}` : r === 'ai' ? null : r;
     for (const a of $$('.nav a')) a.classList.toggle('on', a.dataset.r === key);
@@ -393,6 +393,7 @@
       else if (r === 'scan') viewScan(main, q);
       else if (r === 'edit') await viewEditor(main, null, parts[1], q);
       else if (r === 'doc') await viewDoc(main, parts[1]);
+      else if (r === 'draft') await viewDraft(main, parts[1]);
       else if (r === 'contacts') viewContacts(main, q);
       else if (r === 'items') await viewItems(main, q);
       else if (r === 'accounts') await viewAccounts(main);
@@ -634,6 +635,32 @@
 
   const LIST_TITLE = { QT: 'ใบเสนอราคา', IV: 'ใบแจ้งหนี้ / ใบวางบิล', RE: 'ใบเสร็จรับเงิน', EX: 'ค่าใช้จ่าย / บันทึกซื้อ' };
 
+  /* ----- แบบร่างจาก AI (acc_drafts): documents Claude / ChatGPT wrote down, not issued yet ----- */
+  function draftsCard(drafts, title = 'แบบร่างจาก AI รอตรวจ') {
+    if (!drafts.length) return '';
+    return `<div class="card draft-card"><div class="card-pad" style="padding-bottom:6px"><h2 style="margin:0">${esc(title)} <span class="chip accent">${drafts.length}</span></h2>
+        <div class="muted" style="font-size:13px">ยังไม่มีเลขที่และยังไม่ลงบัญชี เปิดเพื่อตรวจกับบิลต้นฉบับ แล้วกดบันทึกเพื่อออกเอกสาร</div></div>
+      <div class="tbl-wrap"><table class="tbl"><tbody>${drafts.map((d) => `<tr class="click" data-draft="${esc(d.id)}">
+        <td class="nowrap">${d.summary?.date ? esc(T.thDate(d.summary.date)) : ''}</td>
+        <td><span class="chip">${esc(d.type)} ร่าง</span>${d.attachment ? ' <span class="chip info">มีไฟล์แนบ</span>' : ''}</td>
+        <td><b>${esc(d.summary?.contact || '')}</b><div class="muted" style="font-size:12px">${esc(d.summary?.first || '')}${d.summary?.lines > 1 ? ` +${d.summary.lines - 1}` : ''}${d.summary?.ref_no ? ` · บิลเลขที่ ${esc(d.summary.ref_no)}` : ''}</div></td>
+        <td class="muted nowrap">${esc(d.created_via || '')}</td>
+        <td class="num"><b>${money(d.summary?.total || 0)}</b></td></tr>`).join('')}</tbody></table></div></div>`;
+  }
+  document.addEventListener('click', (e) => {
+    const row = e.target.closest('[data-draft]');
+    if (row && row.closest('#main')) location.hash = `#/draft/${row.dataset.draft}`;
+  });
+
+  async function viewDraft(main, id) {
+    const { draft } = await get(`/drafts/${id}`);
+    if (draft.status !== 'open') {
+      main.innerHTML = `<div class="empty"><b>${draft.status === 'issued' ? 'แบบร่างนี้บันทึกเป็นเอกสารแล้ว' : 'แบบร่างนี้ถูกลบแล้ว'}</b>${draft.doc_id ? `<a class="btn primary" style="margin-top:12px" href="#/doc/${esc(draft.doc_id)}">เปิดเอกสาร</a>` : ''}</div>`;
+      return;
+    }
+    await viewEditor(main, draft.type, null, new URLSearchParams(), draft);
+  }
+
   async function viewDocs(main, type, q) {
     if (!LIST_TITLE[type]) type = 'IV';
     const period = q.get('p') || 'all';
@@ -642,7 +669,8 @@
     if (period === 'month') { const [a, b] = monthRange(now); range = `&from=${a}&to=${b}`; }
     if (period === 'last') { const d = new Date(`${now}-01T00:00:00Z`); d.setUTCMonth(d.getUTCMonth() - 1); const [a, b] = monthRange(d.toISOString().slice(0, 7)); range = `&from=${a}&to=${b}`; }
     if (period === 'year') range = `&from=${now.slice(0, 4)}-01-01&to=${now.slice(0, 4)}-12-31`;
-    const { docs } = await get(`/docs?type=${type}${range}`);
+    const [{ docs }, { drafts }] = await Promise.all([get(`/docs?type=${type}${range}`), get('/drafts').catch(() => ({ drafts: [] }))]);
+    const myDrafts = drafts.filter((d) => d.type === type);
     const statuses = Object.keys(T.STATUS[type]);
     const isEx = type === 'EX';
     const who = isEx ? 'ผู้จำหน่าย / ผู้รับเงิน' : 'ลูกค้า';
@@ -653,6 +681,7 @@
     const sel = new Set();
     main.innerHTML = `<div class="page-h"><div><h1>${LIST_TITLE[type]}</h1><div class="sub">${docs.length} เอกสาร</div></div>
       <div class="actions"><button class="btn" data-xls title="ดาวน์โหลด Excel">ดาวน์โหลด Excel</button>${isEx ? `<a class="btn" href="#/scan">${ICON.scan}สแกนบิลซื้อ</a><a class="btn" href="#/new/EX?form=pv">${ICON.plus}สร้างใบสำคัญจ่าย</a>` : ''}<a class="btn primary" href="#/new/${type}">${ICON.plus}${NEW_LABEL[type]}</a></div></div>
+      ${draftsCard(myDrafts)}
       <div class="card">
         <div class="filters">
           <div class="seg" data-s><button data-v="" class="${status ? '' : 'on'}">ทั้งหมด</button>${statuses.map((s) => `<button data-v="${s}" class="${s === status ? 'on' : ''}">${T.statusName(type, s)}</button>`).join('')}</div>
@@ -1012,7 +1041,7 @@
 
   const blankLine = (type) => ({ name: '', desc: '', qty: 1, unit: '', price: 0, disc: 0, wht: 0, account: type === 'EX' ? sysAcc('other_expense') : sysAcc('service'), vat: true });
 
-  async function viewEditor(main, type, editId, q) {
+  async function viewEditor(main, type, editId, q, draft = null) {
     const b = biz();
     let doc;
     let src = null;
@@ -1042,6 +1071,21 @@
         doc.lines = [{ ...blankLine(type), name: pick.name, desc: pick.description || '', unit: pick.unit || '', price: Number(type === 'EX' && Number(pick.cost) ? pick.cost : pick.price), itemId: pick.id, ...(type !== 'EX' && pick.account ? { account: pick.account } : {}) }];
       }
       if (type === 'RE') doc.pay = { date: T.today(), account: sysAcc('bank') || sysAcc('cash'), method: 'transfer', fee: 0 };
+      // A draft an AI app saved: its fields fill the form; saving issues it (draft_id).
+      if (draft) {
+        const d = draft.body || {};
+        Object.assign(doc, {
+          date: d.date || doc.date, due_date: d.due_date ?? doc.due_date, tax_invoice: !!d.tax_invoice, price_mode: d.price_mode || doc.price_mode,
+          vat_rate: Number(d.vat_rate ?? doc.vat_rate), discount: Number(d.discount) || 0, notes: d.notes || '', ref_no: d.ref_no || '', ref_date: d.ref_date || '',
+          lines: Array.isArray(d.lines) && d.lines.length ? d.lines.map((l) => { const bl = blankLine(type); return { ...bl, ...l, account: l.account || bl.account }; }) : doc.lines,
+          attachment: draft.attachment || null, ref_id: d.ref_id || undefined,
+          ...(d.wht_income ? { wht_cert: { income: d.wht_income } } : {}),
+        });
+        if (d.contact_id) { const c = S.boot.contacts.find((x) => x.id === d.contact_id); doc.contact_id = c ? c.id : null; doc.contact = c || d.contact || null; }
+        else doc.contact = d.contact || null;
+        if (d.pay) doc.pay = { ...d.pay };
+        if (d.ref_id) src = (await get(`/docs/${d.ref_id}`).catch(() => null))?.doc || null;
+      }
     }
     const fromInvoice = type === 'RE' && ((src && src.type === 'IV' && doc.ref_id) || (editId && doc.ref_id && (await get(`/docs/${doc.ref_id}`).catch(() => null))?.doc?.type === 'IV'));
     const isEx = type === 'EX';
@@ -1063,13 +1107,14 @@
     let scanItem = isEx && !editId && q.get('scan') ? scans().find((x) => x.id === q.get('scan') && x.status !== 'saved') || null : null;
     const scanAll = scans().filter((x) => x.status !== 'failed');
     const newLabel = asVoucher ? `สร้าง${T.VOUCHER_FORMS[vForm][0]}` : NEW_LABEL[type];
-    const title = editId ? `แก้ไข ${doc.number}` : src ? `${newLabel} จาก ${src.number}` : scanItem ? `ตรวจบิลที่สแกน${scanAll.length > 1 ? ` ใบที่ ${scanAll.indexOf(scanItem) + 1} จาก ${scanAll.length}` : ''}` : newLabel;
+    const title = editId ? `แก้ไข ${doc.number}` : draft ? `ตรวจแบบร่าง${draft.created_via ? ` จาก ${draft.created_via}` : ''}` : src ? `${newLabel} จาก ${src.number}` : scanItem ? `ตรวจบิลที่สแกน${scanAll.length > 1 ? ` ใบที่ ${scanAll.indexOf(scanItem) + 1} จาก ${scanAll.length}` : ''}` : newLabel;
     main.innerHTML = `<div class="page-h"><div><h1>${esc(title)}</h1><div class="sub">${esc(isEx ? 'บันทึกค่าใช้จ่าย · พิมพ์เป็นใบสำคัญจ่าย ใบรับรองแทนใบเสร็จ หรือใบรับสินค้าได้' : T.docTitle({ ...doc, tax_invoice: doc.tax_invoice || (type === 'RE' && vatReg) }).join(' · '))}</div></div>
-      <div class="actions"><a class="btn ghost" href="${editId ? `#/doc/${editId}` : scanItem ? '#/scan' : `#/docs/${type}`}">${scanItem ? 'กลับไปรายการสแกน' : 'ยกเลิก'}</a><button class="btn primary" data-save>บันทึก</button></div></div>
+      <div class="actions"><a class="btn ghost" href="${editId ? `#/doc/${editId}` : scanItem ? '#/scan' : `#/docs/${type}`}">${scanItem ? 'กลับไปรายการสแกน' : draft ? 'กลับ' : 'ยกเลิก'}</a>${draft ? '<button class="btn" data-deldraft>ลบแบบร่าง</button>' : ''}<button class="btn primary" data-save>บันทึก${draft ? 'เป็นเอกสาร' : ''}</button></div></div>
+      ${draft ? `<div class="note-box" style="margin-bottom:14px">แบบร่างนี้${draft.created_via ? ` ${esc(draft.created_via)}` : ' AI'} สร้างไว้ ยังไม่มีเลขที่และยังไม่ลงบัญชี ตรวจรายการกับบิลต้นฉบับ แก้ได้ทุกช่อง แล้วกด “บันทึกเป็นเอกสาร”${!draft.attachment && isEx ? ' · ยังไม่มีไฟล์บิลแนบ ใช้ช่องสแกนด้านล่างเพื่อแนบได้' : ''}</div>` : ''}
       <div class="editor${scanItem ? ' has-scan' : ''}">
         ${isEx && !editId ? '<div class="scan-pane" data-scanbox hidden></div>' : ''}
         <div class="grid">
-          ${isEx && !editId ? `<div class="scan-drop" data-scan ${scanItem ? 'hidden' : ''}>${ICON.scan}<b>สแกนบิล / ใบกำกับภาษีด้วย AI</b><span class="muted">แตะเพื่อเลือก หรือลากรูป / PDF มาวาง ระบบจะกรอกผู้ขาย รายการ และภาษีให้ · มีหลายใบ? <a href="#/scan">สแกนทีละหลายใบ</a></span><input type="file" accept="image/*,application/pdf" hidden></div>` : ''}
+          ${isEx && !editId ? `<div class="scan-drop" data-scan ${scanItem || draft?.attachment ? 'hidden' : ''}>${ICON.scan}<b>สแกนบิล / ใบกำกับภาษีด้วย AI</b><span class="muted">แตะเพื่อเลือก หรือลากรูป / PDF มาวาง ระบบจะกรอกผู้ขาย รายการ และภาษีให้ · มีหลายใบ? <a href="#/scan">สแกนทีละหลายใบ</a></span><input type="file" accept="image/*,application/pdf" hidden></div>` : ''}
           <div data-dupbox></div>
           <div class="card card-pad">
             <div class="grid g2">
@@ -1348,6 +1393,14 @@
 
     drawVat();
     drawLines();
+    if (draft?.attachment_url) showScan({ name: draft.created_via ? `ไฟล์ที่ส่งมาทาง ${draft.created_via}` : 'ไฟล์ที่แนบ', url: draft.attachment_url, pdf: /\.pdf$/i.test(draft.attachment) });
+    if (draft) {
+      const dd = $('[data-deldraft]', main);
+      if (dd) dd.onclick = async () => {
+        if (!await confirmBox('ลบแบบร่าง', 'แบบร่างนี้จะหายไปจากรายการ ไม่มีผลกับบัญชี')) return;
+        try { await api('DELETE', A(`/drafts/${draft.id}`)); toast('ลบแบบร่างแล้ว'); location.hash = `#/docs/${type}`; } catch (e) { fail(e); }
+      };
+    }
     if (scanItem) {
       doc.attachment = scanItem.attachment;
       showScan(scanItem);
@@ -1371,6 +1424,14 @@
           attachment: doc.attachment, wht_income: doc.wht_cert?.income, wht_form: doc.wht_cert?.form,
         };
         if (!body.contact_id && !body.contact) throw new Error('เลือกหรือเพิ่ม' + (isEx ? 'ผู้ขาย' : 'ลูกค้า'));
+        if (draft) {
+          body.draft_id = draft.id;
+          // A vendor / customer the AI found that is not in the list yet is added now.
+          if (!body.contact_id && body.contact?.name && !fromInvoice) {
+            const c = (await post('/contacts', { kind: isEx ? 'vendor' : 'customer', ...body.contact })).contact;
+            S.boot.contacts.push(c); doc.contact_id = c.id; doc.contact = c; body.contact_id = c.id; body.contact = undefined;
+          }
+        }
         if (type === 'RE') body.pay = payDraft;
         if (isEx) { body.pay = paidNow ? payDraft : null; body.voucher = voucher; }
         const r = editId ? await put(`/docs/${editId}`, body) : await post('/docs', body);
@@ -3486,7 +3547,7 @@
   const aiWhen = (t) => (t ? `${T.thDate(String(new Date(new Date(t).getTime() + 7 * 3600e3).toISOString()).slice(0, 10))} ${new Date(t).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Bangkok' })}` : 'ยังไม่ได้ใช้');
 
   async function viewAi(main) {
-    const [info, made] = await Promise.all([api('GET', '/acc/ai'), get('/docs?via=ai').catch(() => ({ docs: [] }))]);
+    const [info, made, dr] = await Promise.all([api('GET', '/acc/ai'), get('/docs?via=ai').catch(() => ({ docs: [] })), get('/drafts').catch(() => ({ drafts: [] }))]);
     const docs = made.docs.slice(0, 20);
     main.innerHTML = `<div class="page-h"><div>${can('settings') ? '<div class="muted" style="font-size:13px"><a class="link" href="#/integrations">เชื่อมต่อระบบ</a> ›</div>' : ''}<h1>Claude และ ChatGPT</h1>
         <div class="sub">ถามเรื่องบัญชีหรือสั่งออกเอกสารผ่านแชท AI ได้เลย เช่น "เดือนนี้มีใบแจ้งหนี้ค้างรับเท่าไร" "ออกใบเสนอราคาออกแบบเว็บ 20,000 ให้บริษัท ก" "บันทึกค่าใช้จ่ายจากบิลนี้"</div></div></div>
@@ -3494,8 +3555,9 @@
         <div class="card card-pad"><h2>ลิงก์สำหรับเชื่อมต่อ</h2>
           <div class="muted" style="margin-bottom:10px">ใช้ลิงก์เดียวกันได้ทั้ง Claude และ ChatGPT</div>
           <div class="ai-url"><code class="mono" translate="no">${esc(info.url)}</code><button class="btn primary" data-copy>คัดลอกลิงก์</button></div>
-          <div class="note-box" style="margin-top:12px">AI ทำงานในชื่อของคุณ เห็นและทำได้เท่าที่ตำแหน่งของคุณในแต่ละกิจการทำได้ ก่อนออกเอกสาร รับชำระ หรือยกเลิกเอกสาร AI จะแสดงตัวอย่างให้คุณยืนยันก่อนทุกครั้ง เอกสารที่ออกแล้วลบไม่ได้ ยกเลิกได้เท่านั้น</div>
+          <div class="note-box" style="margin-top:12px">AI ทำงานในชื่อของคุณ เห็นและทำได้เท่าที่ตำแหน่งของคุณในแต่ละกิจการทำได้ ส่งรูปหรือ PDF บิลในแชทแล้วสั่ง "บันทึกเป็นแบบร่าง" AI จะบันทึกแบบร่างพร้อมแนบไฟล์บิลไว้ให้ตรวจที่นี่ ยังไม่ออกเลขและยังไม่ลงบัญชี · ถ้าสั่งออกเอกสารจริง รับชำระ หรือยกเลิกเอกสาร AI จะแสดงตัวอย่างให้คุณยืนยันก่อนทุกครั้ง เอกสารที่ออกแล้วลบไม่ได้ ยกเลิกได้เท่านั้น</div>
         </div>
+        ${draftsCard(dr.drafts)}
         <div class="ai-steps">
           <div class="card card-pad"><h2>Claude</h2><ol>
             <li>เปิด claude.ai หรือแอป Claude › <b>Settings › Connectors</b></li>

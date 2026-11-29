@@ -210,6 +210,66 @@ test('acc mcp: quotation → invoice → receipt, each confirmed first', async (
   assert.match(link.link, /^https:\/\/account\.centel\.app\/doc\.html\?t=/);
 });
 
+test('acc mcp: create_draft saves an unnumbered draft that the app issues later', async () => {
+  const tools = (await rpc(owner.access_token, 'tools/list')).body.result.tools;
+  const cd = tools.find((t) => t.name === 'create_draft');
+  assert.deepEqual(cd._meta, { 'openai/fileParams': ['bill_file'] });
+  assert.equal(cd.annotations.readOnlyHint, false);
+  assert.equal(cd.annotations.destructiveHint, false);
+  assert.ok(cd.inputSchema.properties.bill_file);
+  assert.equal(cd.inputSchema.properties.confirm_token, undefined);
+  assert.deepEqual(tools.find((t) => t.name === 'attach_file')._meta, { 'openai/fileParams': ['bill_file'] });
+
+  const before = (await O('GET', `${P}/docs?type=EX`)).docs.length;
+  const key = crypto.randomUUID();
+  const args = {
+    type: 'EX', new_contact: { name: `Index Living Mall ${run}`, tax_id: '0107536000633', branch: '00072' },
+    lines: [{ name: 'VENDY ถาดอเนกประสงค์ 6L', qty: 2, price: 125, account: '52400' }, { name: 'GLIZZE ตะกร้าอเนกประสงค์ 12L', qty: 1, price: 155, account: '52400' }],
+    vat: true, prices_include_vat: true, vendor_bill_no: 'F121300045725', date: '2026-11-29', paid: { method: 'transfer' },
+    // ChatGPT's phone app sometimes sends this instead of a file: the draft is still saved.
+    bill_file: 'chat_upload', idempotency_key: key,
+  };
+  const r = ok(await call(owner.access_token, 'create_draft', args));
+  assert.equal(r.status, 'draft_saved');
+  assert.equal(r.draft.total, 405);
+  assert.equal(r.draft.vat, 26.5);
+  assert.equal(r.draft.number, 'given when issued');
+  assert.equal(r.attachment.saved, false);
+  assert.match(r.openInApp, /^https:\/\/account\.centel\.app\/#\/draft\//);
+  // Nothing issued, nothing posted, no contact added yet.
+  assert.equal((await O('GET', `${P}/docs?type=EX`)).docs.length, before);
+  assert.ok(!(await O('GET', `/acc/b/${biz}`)).contacts.find((c) => c.name.startsWith('Index Living')));
+  // A retry (new download link) with the same key does not make a second draft.
+  const again = ok(await call(owner.access_token, 'create_draft', { ...args, bill_file: { download_url: 'https://files.example/other', file_id: 'f1' } }));
+  assert.equal(again.replayed, true);
+
+  const list = await O('GET', `${P}/drafts`);
+  assert.equal(list.drafts.length, 1);
+  assert.equal(list.drafts[0].created_via, 'ChatGPT');
+  assert.equal(list.drafts[0].summary.total, 405);
+  const { draft } = await O('GET', `${P}/drafts/${r.draftId}`);
+  assert.equal(draft.body.ref_no, 'F121300045725');
+
+  // attach_file needs a real file.
+  const bad = await call(owner.access_token, 'attach_file', { draft_id: r.draftId, bill_file: 'chat_upload' });
+  assert.equal(bad.isError, true);
+
+  // The app saves it as a real document from the draft.
+  const doc = (await O('POST', `${P}/docs`, { ...draft.body, draft_id: draft.id })).doc;
+  assert.match(doc.number, /^EX/);
+  assert.equal(doc.total, 405);
+  assert.equal(doc.created_via, 'ChatGPT');
+  const done = (await O('GET', `${P}/drafts/${draft.id}`)).draft;
+  assert.equal(done.status, 'issued');
+  assert.equal(done.doc_id, doc.id);
+  assert.equal((await O('GET', `${P}/drafts`)).drafts.length, 0);
+
+  // Deleting a draft.
+  const r2 = ok(await call(owner.access_token, 'create_draft', { type: 'QT', contact: 'ลูกค้า', lines: [{ product: 'ออกแบบเว็บ' }] }));
+  assert.equal((await O('DELETE', `${P}/drafts/${r2.draftId}`)).ok, true);
+  assert.equal((await O('GET', `${P}/drafts/${r2.draftId}`)).draft.status, 'discarded');
+});
+
 test('acc mcp: positions apply, read-only connections cannot write, other people see nothing', async () => {
   const inv = await O('POST', `${P}/members/invite`, { email: `accmcps${run}@t.dev`, role: 'sales' });
   await S('POST', '/acc/invites/accept', { token: inv.link.split('/').pop() });
@@ -217,6 +277,9 @@ test('acc mcp: positions apply, read-only connections cannot write, other people
   const ex = await call(sales.access_token, 'create_document', { type: 'EX', contact: 'ร้านอุปกรณ์ใหม่', lines: [{ name: 'x', price: 1 }] });
   assert.equal(ex.isError, true);
   assert.match(ex.content[0].text, /position/);
+  const dx = await call(sales.access_token, 'create_draft', { type: 'EX', contact: 'ร้านอุปกรณ์ใหม่', lines: [{ name: 'x', price: 1 }] });
+  assert.equal(dx.isError, true);
+  assert.equal((await S('GET', `${P}/drafts`)).drafts.length, 0);
   const list = ok(await call(sales.access_token, 'list_documents', { type: 'QT' }));
   assert.equal(list.matched, 1);
   assert.equal((await call(sales.access_token, 'get_report', { report: 'pnl' })).isError, true);

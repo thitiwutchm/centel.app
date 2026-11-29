@@ -1079,3 +1079,4 @@ button.bs-empty:hover .bs-illo { transform: translateY(-2px); transition: transf
 .vform-seg { flex-wrap: wrap; }
 .vf-hint { font-size: 12.5px; margin: 6px 0 10px; }
 .pv-pay.pv-blank { grid-template-columns: 22mm 1fr; }
+.draft-card { margin-bottom: 14px; }

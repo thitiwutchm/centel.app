@@ -649,6 +649,16 @@ biz.post('/docs', wrap(async (req, res) => {
        values ($1, $2, app_uid(), $3, ${COLS.map((_, i) => `$${i + 4}`).join(', ')}) returning *`,
       [B(req), number, req.mcpClient || null, ...COLS.map((k) => val(k, d[k]))])).rows[0];
     await afterSave(db, req, row);
+    // Saved from a draft an AI app wrote: the draft is done, and the document remembers the app.
+    if (isUuid(req.body?.draft_id)) {
+      const dr = (await db.query(
+        "update acc_drafts set status = 'issued', doc_id = $3, updated_at = now() where id = $1 and business_id = $2 and status = 'open' returning created_via",
+        [req.body.draft_id, B(req), row.id])).rows[0];
+      if (dr?.created_via && !row.created_via) {
+        await db.query('update acc_docs set created_via = $2 where id = $1', [row.id, dr.created_via]);
+        row.created_via = dr.created_via;
+      }
+    }
     return row;
   });
   if (doc.type === 'RE') ccKick(B(req), doc.ref_id).catch(() => {});
@@ -728,6 +738,71 @@ biz.post('/docs/:id/share', wrap(async (req, res) => {
     return r.rows[0].public_token;
   });
   res.json({ token });
+}));
+
+/* ---------- Drafts (acc_drafts): documents an AI app wrote down, not issued yet ---------- */
+
+const draftView = (r) => ({
+  id: r.id, type: r.type, status: r.status, summary: r.summary, attachment: r.attachment || null,
+  created_via: r.created_via, created_at: r.created_at, doc_id: r.doc_id || null,
+});
+
+biz.get('/drafts', wrap(async (req, res) => {
+  const rows = await tx(req, async (db) => (await db.query(
+    `select * from acc_drafts where business_id = $1 and status = 'open' and type = any($2) order by created_at desc limit 200`,
+    [B(req), req.docTypes])).rows);
+  res.json({ drafts: rows.map(draftView) });
+}));
+
+biz.get('/drafts/:id', wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw bad('not_found', 404);
+  const row = await tx(req, async (db) => (await db.query('select * from acc_drafts where id = $1 and business_id = $2', [req.params.id, B(req)])).rows[0]);
+  if (!row) throw bad('not_found', 404);
+  const out = { ...draftView(row), body: row.body };
+  if (row.attachment && storageEnabled) out.attachment_url = await receiptUrl(row.attachment).catch(() => null);
+  res.json({ draft: out });
+}));
+
+// Saves a draft: the body POST /docs would take, checked the same way (buildDoc) but given no
+// number and posted nowhere. Returns the document as it would be issued.
+biz.post('/drafts', wrap(async (req, res) => {
+  const body = req.body?.doc && typeof req.body.doc === 'object' ? { ...req.body.doc, type: req.body.type } : null;
+  if (!body) throw bad('bad_type');
+  const attachment = typeof req.body.attachment === 'string' && req.body.attachment.startsWith(`acc/${B(req)}/`) ? req.body.attachment.slice(0, 200) : null;
+  const out = await tx(req, async (db) => {
+    const d = await buildDoc(db, req, body, null);
+    const summary = {
+      contact: d.contact?.name || null, date: d.date, due_date: d.due_date, ref_no: d.ref_no,
+      lines: d.lines.length, first: d.lines[0]?.name || null,
+      subtotal: d.subtotal, vat: d.vat, total: d.total, wht: d.wht, paid: !!d.pay,
+    };
+    const row = (await db.query(
+      `insert into acc_drafts (business_id, type, body, summary, attachment, created_by, created_via)
+       values ($1, $2, $3, $4, $5, app_uid(), $6) returning *`,
+      [B(req), d.type, JSON.stringify({ ...body, attachment: undefined }), JSON.stringify(summary), attachment, req.mcpClient || null])).rows[0];
+    return { draft: draftView(row), preview: d };
+  });
+  res.json(out);
+}));
+
+// Puts a file on a draft (a bill picture sent after the draft was made).
+biz.post('/drafts/:id/attachment', wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw bad('not_found', 404);
+  const key = typeof req.body?.attachment === 'string' && req.body.attachment.startsWith(`acc/${B(req)}/`) ? req.body.attachment.slice(0, 200) : null;
+  if (!key) throw bad('bad_file');
+  const row = await tx(req, async (db) => (await db.query(
+    "update acc_drafts set attachment = $3, updated_at = now() where id = $1 and business_id = $2 and status = 'open' returning *",
+    [req.params.id, B(req), key])).rows[0]);
+  if (!row) throw bad('not_found', 404);
+  res.json({ draft: draftView(row) });
+}));
+
+biz.delete('/drafts/:id', wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw bad('not_found', 404);
+  const n = await tx(req, async (db) => (await db.query(
+    "update acc_drafts set status = 'discarded', updated_at = now() where id = $1 and business_id = $2 and status = 'open'", [req.params.id, B(req)])).rowCount);
+  if (!n) throw bad('not_found', 404);
+  res.json({ ok: true });
 }));
 
 /* ---------- Scanned purchase bills ---------- */
