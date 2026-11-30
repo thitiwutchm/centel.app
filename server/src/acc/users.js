@@ -287,7 +287,10 @@ export async function guard(req) {
     // คลังเอกสาร: anyone in the business can open it; adding and editing needs edit rights somewhere.
     case 'library': if (!any('sales', 'purchase', 'accounting', 'settings')) deny(); return;
     case 'scan': if (!any('purchase')) deny(); return;
-    case 'attachment': if (!any('purchase', 'accounting')) deny(); return;
+    case 'slips': if (!any('sales', 'purchase')) deny(); return; // transfer slips for receipts / paid expenses
+    case 'attachment': // transfer slips on receipts are opened by sales too
+      if (!(String(req.query?.key || '').includes('/slip-') ? any('sales', 'purchase', 'accounting') : any('purchase', 'accounting'))) deny();
+      return;
     case 'integrations': if (!any('settings')) deny(); return;
     case 'centel': case 'reminders': if (!any('accounting', 'settings')) deny(); return; // reminders through Centel
     case 'vat': // purchase tax documents go with purchase; monthly returns with accounting

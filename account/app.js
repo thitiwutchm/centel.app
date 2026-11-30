@@ -36,7 +36,7 @@
     bad_pay_account: 'เลือกบัญชีเงินสดหรือธนาคาร', negative_total: 'ยอดรวมติดลบไม่ได้', confirm_name: 'พิมพ์ชื่อกิจการให้ตรงเพื่อยืนยัน',
     bad_plan: 'กรอกชื่อรายการและค่าบริการต่อเดือน',
     capcourt_key: 'รหัสเชื่อมต่อ CapCourt ไม่ถูกต้องหรือถูกยกเลิก', capcourt_down: 'ติดต่อ CapCourt ไม่ได้ ลองใหม่อีกครั้ง', bad_url: 'ที่อยู่ต้องขึ้นต้นด้วย https://', bad_folder: 'ไม่พบโฟลเดอร์ หรือย้ายโฟลเดอร์เข้าไปในตัวเองไม่ได้',
-    too_large: 'ไฟล์ใหญ่เกินไป', forbidden: 'ไม่มีสิทธิ์ทำรายการนี้', not_found: 'ไม่พบข้อมูล', too_many_requests: 'ลองใหม่อีกครั้งในอีกสักครู่',
+    too_large: 'ไฟล์ใหญ่เกินไป', bad_file: 'เลือกได้เฉพาะรูปภาพหรือ PDF', storage_disabled: 'ยังไม่ได้ตั้งที่เก็บไฟล์', not_paid: 'เอกสารนี้ยังไม่ได้บันทึกการชำระเงิน', forbidden: 'ไม่มีสิทธิ์ทำรายการนี้', not_found: 'ไม่พบข้อมูล', too_many_requests: 'ลองใหม่อีกครั้งในอีกสักครู่',
     google_mismatch: 'อีเมลนี้ผูกกับบัญชี Google อื่นอยู่', bad_role: 'กรุณาเลือกตำแหน่ง', already_member: 'อีเมลนี้เป็นผู้ใช้งานในกิจการนี้อยู่แล้ว',
     too_many_users: 'เพิ่มผู้ใช้งานได้สูงสุด 50 คนต่อกิจการ', primary_owner: 'เจ้าของหลักของกิจการแก้ไขหรือลบไม่ได้', self_demote: 'เปลี่ยนตำแหน่งของตัวเองไม่ได้ ให้เจ้าของคนอื่นเปลี่ยนให้',
     self_disable: 'ระงับบัญชีของตัวเองไม่ได้', invite_gone: 'คำเชิญนี้หมดอายุหรือถูกใช้ไปแล้ว ขอให้เจ้าของกิจการส่งคำเชิญใหม่',
@@ -139,6 +139,7 @@
     menu: I('<path d="M4 6h16M4 12h16M4 18h16"/>'),
     bell: I('<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/>'),
     folder: I('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
+    clip: I('<path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/>'),
     scan: I('<path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M7 12h10"/>'),
   };
 
@@ -528,6 +529,89 @@
   // The business as printed on a document: the issuer's own signature (ข้อมูลส่วนตัว) when they have one.
   const signedBy = (issuer) => (issuer?.signature ? { ...biz(), signature: issuer.signature } : biz());
 
+  /* ---------- Transfer slips (pay.slips): proof of payment on receipts and paid expenses ---------- */
+
+  const isPdfKey = (k) => /\.pdf$/i.test(k || '');
+  // Full-screen viewer for one slip, with arrows when there are more. Links are fetched fresh (they last 5 minutes).
+  async function viewSlips(list, at = 0) {
+    let i = at;
+    const ov = document.createElement('div');
+    ov.className = 'slip-view';
+    document.body.appendChild(ov);
+    const close = () => { ov.remove(); document.removeEventListener('keydown', key); };
+    const key = (e) => { if (e.key === 'Escape') close(); if (e.key === 'ArrowRight' && list.length > 1) go(1); if (e.key === 'ArrowLeft' && list.length > 1) go(-1); };
+    document.addEventListener('keydown', key);
+    const draw = async () => {
+      const x = list[i];
+      ov.innerHTML = `<div class="sv-bar"><b>${esc(x.name || `สลิป ${i + 1}`)}</b>${list.length > 1 ? `<span class="muted">${i + 1} / ${list.length}</span>` : ''}<span class="sp"></span><a class="btn sm" target="_blank" rel="noopener" data-sv-open hidden>เปิดในแท็บใหม่</a><button class="btn sm" data-sv-close>ปิด</button></div>
+        <div class="sv-body"><div class="muted">กำลังโหลด…</div></div>
+        ${list.length > 1 ? '<button class="sv-nav prev" data-sv="-1" aria-label="ก่อนหน้า">‹</button><button class="sv-nav next" data-sv="1" aria-label="ถัดไป">›</button>' : ''}`;
+      let url = x._url;
+      try { if (!url) url = x._url = (await get(`/attachment?key=${encodeURIComponent(x.key)}`)).url; } catch (e) { url = x.url; }
+      if (!ov.isConnected || list[i] !== x) return;
+      const body = $('.sv-body', ov);
+      if (!url) { body.innerHTML = '<div class="muted">เปิดไฟล์ไม่ได้</div>'; return; }
+      body.innerHTML = isPdfKey(x.key) ? `<iframe src="${esc(url)}#view=FitH" title="สลิป"></iframe>` : `<img src="${esc(url)}" alt="สลิป">`;
+      const o = $('[data-sv-open]', ov); o.href = url; o.hidden = false;
+      setTimeout(() => { delete x._url; }, 240000);
+    };
+    const go = (d) => { i = (i + d + list.length) % list.length; draw(); };
+    ov.onclick = (e) => {
+      if (e.target === ov || e.target.closest('[data-sv-close]')) close();
+      const n = e.target.closest('[data-sv]'); if (n) go(Number(n.dataset.sv));
+    };
+    draw();
+  }
+
+  // Thumbnails + "แนบสลิป" tile. slips is the live array; onChange(slips) runs after each add / remove
+  // and may throw to undo (the doc view saves right away; the editor saves with the document).
+  function slipWidget(box, slips, { onChange, readOnly = false } = {}) {
+    let busy = 0;
+    const draw = () => {
+      box.innerHTML = `<div class="slips">${slips.map((x, n) => `<div class="slip" data-i="${n}">
+          <button type="button" class="slip-th" data-view="${n}" title="${esc(x.name || 'สลิป')}">${!isPdfKey(x.key) && x.url ? `<img src="${esc(x.url)}" alt="" loading="lazy">` : `<span>${isPdfKey(x.key) ? 'PDF' : 'รูป'}</span>`}</button>
+          ${readOnly ? '' : `<button type="button" class="slip-x" data-rm="${n}" aria-label="เอาสลิปออก">×</button>`}</div>`).join('')}
+        ${busy ? `<div class="slip slip-busy"><span>กำลังอัปโหลด…</span></div>` : ''}
+        ${readOnly || slips.length >= 10 ? '' : `<label class="slip slip-add" title="แนบสลิป / หลักฐานการโอน (รูปหรือ PDF)">${ICON.clip}<span>แนบสลิป</span><input type="file" accept="image/*,application/pdf" multiple hidden></label>`}</div>
+        ${!slips.length && readOnly ? '<div class="muted" style="font-size:13px">ไม่มีสลิปแนบ</div>' : ''}`;
+      const fi = $('input[type=file]', box);
+      if (fi) fi.onchange = () => { add([...fi.files]); fi.value = ''; };
+    };
+    const add = async (files) => {
+      files = files.filter((f) => /^image\//.test(f.type) || f.type === 'application/pdf').slice(0, 10 - slips.length);
+      if (!files.length) { toast('เลือกได้เฉพาะรูปภาพหรือ PDF', true); return; }
+      busy++; draw();
+      const before = slips.slice();
+      try {
+        for (const f of files) {
+          const up = await fileToUpload(f);
+          const r = await post('/slips', { ...up, name: f.name });
+          slips.push({ key: r.key, name: r.name || f.name, url: r.url });
+        }
+        if (onChange) await onChange(slips);
+        toast(`แนบสลิปแล้ว ${files.length} ไฟล์`);
+      } catch (e) { slips.splice(0, slips.length, ...before); fail(e); } finally { busy--; draw(); }
+    };
+    box.addEventListener('click', async (e) => {
+      const v = e.target.closest('[data-view]');
+      if (v) { viewSlips(slips, Number(v.dataset.view)); return; }
+      const rm = e.target.closest('[data-rm]');
+      if (rm) {
+        if (!await confirmBox('เอาสลิปออก', 'สลิปนี้จะถูกเอาออกจากเอกสาร')) return;
+        const before = slips.slice();
+        slips.splice(Number(rm.dataset.rm), 1);
+        try { if (onChange) await onChange(slips); } catch (err) { slips.splice(0, slips.length, ...before); fail(err); }
+        draw();
+      }
+    });
+    if (!readOnly) {
+      box.addEventListener('dragover', (e) => { e.preventDefault(); box.classList.add('over'); });
+      box.addEventListener('dragleave', () => box.classList.remove('over'));
+      box.addEventListener('drop', (e) => { e.preventDefault(); box.classList.remove('over'); add([...(e.dataTransfer?.files || [])]); });
+    }
+    draw();
+  }
+
   async function payExpense(doc) {
     return dialog({
       title: `จ่ายเงิน ${doc.number}`,
@@ -722,7 +806,7 @@
         <td class="ck"><input type="checkbox" data-ck ${sel.has(d.id) ? 'checked' : ''} aria-label="เลือก"></td>
         ${isEx ? `<td class="th-cell"><div class="thumb">${d.thumb ? `<img src="${esc(d.thumb)}" alt="" loading="lazy">` : d.attachment ? '<span>PDF</span>' : ICON.ex}</div></td>` : ''}
         <td class="nowrap">${T.thDate(d.date)}${(type === 'IV' || isEx) && d.status === 'open' && d.due_date ? `<div class="muted" style="font-size:12px${d.due_date < today ? ';color:var(--bad)' : ''}">ครบกำหนด ${T.thDate(d.due_date)}</div>` : ''}</td>
-        <td><span class="dot ${statusTone(d.status, type)}"></span><span class="doc-no">${esc(d.number)}</span>${d.ext_no ? `<div><span class="chip info">CapCourt ${esc(d.ext_no)}</span></div>` : ''}${d.tax_invoice ? '<div><span class="chip accent">ใบกำกับภาษี</span></div>' : ''}</td>
+        <td><span class="dot ${statusTone(d.status, type)}"></span><span class="doc-no">${esc(d.number)}</span>${d.ext_no ? `<div><span class="chip info">CapCourt ${esc(d.ext_no)}</span></div>` : ''}${d.tax_invoice ? '<div><span class="chip accent">ใบกำกับภาษี</span></div>' : ''}${d.slip_count ? `<div><span class="chip info" title="สลิปการโอนที่แนบ">${ICON.clip}สลิป ${d.slip_count}</span></div>` : ''}</td>
         <td>${esc(d.contact_name || '')}</td>${isEx ? catCell(d) : ''}
         <td class="num"><b>${money(d.total)}</b>${d.wht ? `<div class="muted" style="font-size:12px">หัก ณ ที่จ่าย ${money(d.wht)}</div>` : ''}</td>
         <td>${statusCell(d)}</td>
@@ -1317,12 +1401,15 @@
         <label class="field"><span>ค่าธรรมเนียมธนาคาร</span><input type="number" step="0.01" class="num" data-p="fee" value="${payDraft.fee || ''}" placeholder="0"></label>
         ${isEx ? `<label class="field"><span>ธนาคาร / บัญชีผู้รับเงิน</span><input type="text" data-p="bank" maxlength="120" value="${esc(payDraft.bank || '')}" placeholder="เช่น กสิกรไทย 123-4-56789-0"></label>
         <label class="field"><span>เลขที่เช็ค / อ้างอิงการโอน</span><input type="text" data-p="ref" maxlength="60" value="${esc(payDraft.ref || '')}"></label>` : `<label class="field"><span>ธนาคาร (พิมพ์ในใบเสร็จ)</span><input type="text" data-p="bank" list="pay-banks" maxlength="120" value="${esc(payDraft.bank || '')}" placeholder="เช่น กสิกรไทย ออมทรัพย์"><datalist id="pay-banks">${[...new Set((biz().settings?.banks || []).map((b) => b && b.bank).filter(Boolean))].map((b) => `<option value="${esc(b)}">`).join('')}</datalist></label>
-        <label class="field"><span>เลขที่ (เช็ค / บัญชี / อ้างอิง)</span><input type="text" data-p="ref" maxlength="60" value="${esc(payDraft.ref || '')}"></label>`}</div>`;
+        <label class="field"><span>เลขที่ (เช็ค / บัญชี / อ้างอิง)</span><input type="text" data-p="ref" maxlength="60" value="${esc(payDraft.ref || '')}"></label>`}</div>
+        <div class="field slip-field"><span>สลิปการโอน / หลักฐานการชำระเงิน</span><div data-slips></div><small class="muted">รูปหรือ PDF แนบได้สูงสุด 10 ไฟล์ ไม่พิมพ์ลงในเอกสาร</small></div>`;
       if (box.dataset.drawn) return;
       box.dataset.drawn = '1';
       box.innerHTML = isEx ? `<label class="check" style="margin-bottom:10px"><input type="checkbox" data-paid ${paidNow ? 'checked' : ''}> <b>จ่ายเงินแล้ว</b></label><div data-pf ${paidNow ? '' : 'hidden'}>${fields}</div>` : `<h2>การรับเงิน</h2>${fields}`;
       box.addEventListener('input', (e) => { const k = e.target.dataset.p; if (k) payDraft[k] = k === 'fee' ? Number(e.target.value) || 0 : e.target.value; });
       box.addEventListener('change', (e) => { const k = e.target.dataset.p; if (k) payDraft[k] = k === 'fee' ? Number(e.target.value) || 0 : e.target.value; });
+      payDraft.slips = Array.isArray(payDraft.slips) ? payDraft.slips : [];
+      slipWidget($('[data-slips]', box), payDraft.slips);
       const pc = $('[data-paid]', box);
       if (pc) pc.onchange = () => { paidNow = pc.checked; $('[data-pf]', box).hidden = !paidNow; };
     }
@@ -2112,6 +2199,7 @@
             ${doc.ref_no ? `<dt>เลขที่บิลผู้ขาย</dt><dd>${esc(doc.ref_no)}</dd>` : ''}
           </dl>
           ${doc.attachment ? '<button class="btn sm" style="margin-top:12px" data-act="file">ดูไฟล์บิลที่แนบ</button>' : ''}</div>
+          ${doc.pay && (t === 'RE' || t === 'EX') ? `<div class="card card-pad"><h2>สลิปการโอน${doc.pay.slips?.length ? ` <span class="chip">${doc.pay.slips.length}</span>` : ''}</h2><div data-docslips></div></div>` : ''}
           <div class="card card-pad"><div class="actions">${more.join('')}</div></div>
           ${ref || children.length ? `<div class="card card-pad"><h2>เอกสารที่เกี่ยวข้อง</h2><div class="rel">
             ${ref ? `<a href="#/doc/${ref.id}"><span>${esc(T.TYPE_NAME[ref.type])} <span class="mono">${esc(ref.number)}</span></span>${statusChip(ref.type, ref.status)}</a>` : ''}
@@ -2142,6 +2230,19 @@
     };
     preview();
     main.addEventListener('change', (e) => { if (e.target.closest('[data-po]')) preview(); });
+    const sb = $('[data-docslips]', main);
+    if (sb) {
+      const slips = Array.isArray(doc.pay.slips) ? doc.pay.slips : (doc.pay.slips = []);
+      const canEdit = doc.status !== 'void' && can(t === 'RE' ? 'sales' : 'purchase', 2);
+      slipWidget(sb, slips, {
+        readOnly: !canEdit,
+        onChange: async (list) => {
+          await post(`/docs/${doc.id}/slips`, { slips: list.map(({ key, name }) => ({ key, name })) });
+          const h = sb.closest('.card')?.querySelector('h2');
+          if (h) h.innerHTML = `สลิปการโอน${list.length ? ` <span class="chip">${list.length}</span>` : ''}`;
+        },
+      });
+    }
 
     main.onclick = async (e) => {
       const a = e.target.closest('[data-act]'); if (!a) return;

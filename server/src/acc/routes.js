@@ -448,7 +448,16 @@ async function contactSnapshot(db, bizId, body) {
   return { id: null, snap: { name: str(c.name, 300) || '', tax_id: str(c.tax_id, 13), branch: str(c.branch, 40), address: str(c.address, 600), phone: str(c.phone, 60), email: str(c.email, 200), is_company: c.is_company !== false } };
 }
 
-function cleanPay(p, acc, date) {
+// Transfer slips / proof of payment kept with the payment: files in the receipts bucket under acc/<business>/.
+function cleanSlips(list, bizId) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  return list.map((x) => (typeof x === 'string' ? { key: x } : x)).filter((x) => x && typeof x.key === 'string'
+    && x.key.startsWith(`acc/${bizId}/`) && x.key.length <= 200 && !seen.has(x.key) && seen.add(x.key))
+    .slice(0, 10).map((x) => ({ key: x.key, name: str(x.name, 120) }));
+}
+
+function cleanPay(p, acc, date, bizId, keepSlips = []) {
   if (!p || typeof p !== 'object') return null;
   const a = acc.byCode.get(String(p.account || ''));
   if (!isMoneyAccount(a)) throw bad('bad_pay_account');
@@ -461,6 +470,7 @@ function cleanPay(p, acc, date) {
     // Printed on the receipt's payment lines: the bank and the cheque / transfer / card number.
     bank: str(p.bank, 120),
     ref: str(p.ref, 60),
+    slips: p.slips === undefined ? cleanSlips(keepSlips, bizId) : cleanSlips(p.slips, bizId),
   };
 }
 
@@ -536,9 +546,9 @@ async function buildDoc(db, req, body, cur) {
   let pay = cur?.pay || null;
   if (type === 'QT') status = ['open', 'accepted', 'rejected'].includes(body.status) ? body.status : (cur?.status || 'open');
   if (type === 'IV') status = cur?.status || 'open';
-  if (type === 'RE') { status = 'done'; pay = cleanPay(body.pay || { account: acc.sys.cash }, acc, date); }
+  if (type === 'RE') { status = 'done'; pay = cleanPay(body.pay || { account: acc.sys.cash }, acc, date, bizId, cur?.pay?.slips); }
   if (type === 'EX') {
-    if (body.pay !== undefined) pay = body.pay ? cleanPay(body.pay, acc, date) : null;
+    if (body.pay !== undefined) pay = body.pay ? cleanPay(body.pay, acc, date, bizId, cur?.pay?.slips) : null;
     status = pay ? 'paid' : 'open';
   }
   let whtCert = cur?.wht_cert || null;
@@ -606,7 +616,7 @@ biz.get('/docs', wrap(async (req, res) => {
   if (q.via === 'ai') where.push('created_via is not null');
   const rows = await tx(req, async (db) => (await db.query(
     `select id, type, number, status, date, due_date, contact_id, contact->>'name' as contact_name, tax_invoice,
-            subtotal, vat, total, wht, ref_id, (pay->>'date') as paid_date, created_at,
+            subtotal, vat, total, wht, ref_id, (pay->>'date') as paid_date, coalesce(jsonb_array_length(case when jsonb_typeof(pay->'slips') = 'array' then pay->'slips' end), 0) as slip_count, created_at,
             attachment, ref_title, project, lines->0->>'cat' as cat, lines->0->>'account' as account, jsonb_array_length(lines) as line_count, public_token is not null as shared, ext_no,
             created_via
      from acc_docs where ${where.join(' and ')} order by date desc, number desc limit 2000`, p)).rows);
@@ -633,6 +643,7 @@ biz.get('/docs/:id', wrap(async (req, res) => {
     return { doc, ref, children, journal };
   });
   out.issuer = await issuerOf(out.doc.created_by);
+  await withSlipUrls(out.doc.pay);
   res.json(out);
 }));
 
@@ -690,13 +701,48 @@ biz.post('/docs/:id/pay', wrap(async (req, res) => {
     if (!cur) throw bad('not_found', 404);
     if (cur.status === 'void') throw bad('doc_void', 409);
     const acc = await accountsOf(db, B(req));
-    const pay = req.body?.pay ? cleanPay(req.body.pay, acc, bangkokToday()) : null;
+    const pay = req.body?.pay ? cleanPay(req.body.pay, acc, bangkokToday(), B(req)) : null;
     const row = (await db.query('update acc_docs set pay = $2, status = $3, updated_at = now() where id = $1 returning *',
       [cur.id, pay ? JSON.stringify(pay) : null, pay ? 'paid' : 'open'])).rows[0];
     await afterSave(db, req, row);
     return row;
   });
   res.json({ doc });
+}));
+
+// Short-lived links to show each slip; a missing bucket leaves them without one.
+async function withSlipUrls(pay) {
+  if (!pay?.slips?.length || !storageEnabled) return pay;
+  await Promise.all(pay.slips.map(async (x) => { x.url = await receiptUrl(x.key).catch(() => null); }));
+  return pay;
+}
+
+// Upload one transfer slip (image or PDF). Answers the key to put in pay.slips, and a link to show it.
+biz.post('/slips', rateLimit(120, 60 * 60000), wrap(async (req, res) => {
+  const mediaType = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'].includes(req.body?.mediaType) ? req.body.mediaType : null;
+  const data = typeof req.body?.data === 'string' ? req.body.data : '';
+  if (!mediaType || !data) throw bad('bad_file');
+  if (!storageEnabled) throw bad('storage_disabled', 503);
+  const buf = Buffer.from(data, 'base64');
+  if (buf.length > 8 * 1024 * 1024) throw bad('too_large', 413);
+  const key = `acc/${B(req)}/slip-${crypto.randomUUID()}.${mediaType === 'application/pdf' ? 'pdf' : mediaType.split('/')[1]}`;
+  await putReceipt(key, buf, mediaType);
+  res.json({ key, name: str(req.body.name, 120), url: await receiptUrl(key) });
+}));
+
+// Replace the slips on a receipt or a paid expense without editing the document (the books do not change).
+biz.post('/docs/:id/slips', wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw bad('not_found', 404);
+  const pay = await tx(req, async (db) => {
+    const cur = (await db.query('select id, type, status, pay from acc_docs where id = $1 and business_id = $2 for update', [req.params.id, B(req)])).rows[0];
+    if (!cur) throw bad('not_found', 404);
+    if (cur.status === 'void') throw bad('doc_void', 409);
+    if (!cur.pay) throw bad('not_paid', 409);
+    const next = { ...cur.pay, slips: cleanSlips(req.body?.slips, B(req)) };
+    await db.query('update acc_docs set pay = $2, updated_at = now() where id = $1', [cur.id, JSON.stringify(next)]);
+    return next;
+  });
+  res.json({ pay: await withSlipUrls(pay) });
 }));
 
 biz.post('/docs/:id/status', wrap(async (req, res) => {
