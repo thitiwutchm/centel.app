@@ -36,10 +36,13 @@
       background: var(--bg);
       color: var(--fg);
       font-family: 'Anuphan', -apple-system, 'Segoe UI', 'Noto Sans Thai', sans-serif;
-      display: grid;
-      place-items: center;
-      overflow: hidden;
-      padding: max(24px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+      min-height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      overflow-x: hidden;
+      padding: max(32px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
       -webkit-font-smoothing: antialiased;
     }
     .glow {
@@ -75,12 +78,48 @@
       background: linear-gradient(90deg, var(--accent), var(--accent-2));
       -webkit-background-clip: text; background-clip: text; color: transparent;
     }
+    .products {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      width: min(560px, 100%);
+      margin: 44px auto 0;
+      text-align: left;
+    }
+    .product {
+      display: flex; flex-direction: column; gap: 6px;
+      padding: 18px 18px 16px;
+      border-radius: 18px;
+      color: var(--fg); text-decoration: none;
+      background: rgba(255, 255, 255, .06);
+      border: 1px solid rgba(255, 255, 255, .12);
+      -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+      transition: transform .2s ease, border-color .2s ease, background .2s ease;
+    }
+    .product:hover, .product:focus-visible {
+      transform: translateY(-2px);
+      border-color: rgba(255, 179, 71, .6);
+      background: rgba(255, 255, 255, .09);
+      outline: none;
+    }
+    .product .icon {
+      width: 40px; height: 40px; border-radius: 12px;
+      display: grid; place-items: center; font-size: 22px;
+      background: linear-gradient(135deg, rgba(255, 122, 26, .3), rgba(255, 179, 71, .15));
+      margin-bottom: 6px;
+    }
+    .product .name { font-size: 18px; font-weight: 700; }
+    .product .desc { font-size: 14px; color: var(--muted); font-weight: 500; }
+    .product .go { margin-top: 8px; font-size: 13px; color: var(--accent-2); font-weight: 700; }
     footer {
-      position: fixed; left: 0; right: 0;
-      bottom: max(18px, env(safe-area-inset-bottom));
+      position: relative;
+      margin-top: 40px;
       text-align: center; font-size: 13px; color: var(--muted);
     }
-    @media (prefers-reduced-motion: reduce) { .glow, main { animation: none; } }
+    @media (max-width: 420px) {
+      .products { grid-template-columns: 1fr; gap: 12px; margin-top: 36px; }
+    }
+    @media (prefers-reduced-motion: reduce) { .glow, main, .product { animation: none; transition: none; } }
   </style>
 </head>
 <body>
@@ -88,6 +127,20 @@
   <main>
     <img class="logo" src="/icons/centel-192.png" alt="">
     <h1><span class="brand">CENTEL</span><span class="tag">ลูกพ่อ</span></h1>
+    <nav class="products" aria-label="ผลิตภัณฑ์">
+      <a class="product" href="https://account.centel.app/">
+        <span class="icon" aria-hidden="true">🧾</span>
+        <span class="name">บัญชี</span>
+        <span class="desc">ใบเสนอราคา ใบกำกับภาษี ใบเสร็จ และรายงานภาษี</span>
+        <span class="go">account.centel.app →</span>
+      </a>
+      <a class="product" href="https://thipsiri.centel.app/">
+        <span class="icon" aria-hidden="true">🏠</span>
+        <span class="name">หอพัก</span>
+        <span class="desc">ระบบจัดการห้องพัก ผู้เช่า และบิลค่าเช่า</span>
+        <span class="go">thipsiri.centel.app →</span>
+      </a>
+    </nav>
   </main>
   <footer>© <span id="y">2026</span> centel.app</footer>
   <script>document.getElementById('y').textContent = new Date().getFullYear();</script>
