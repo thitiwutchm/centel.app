@@ -3742,7 +3742,7 @@
     main.innerHTML = `${head}
       <div class="grid" style="max-width:860px">
         <div class="card card-pad int-status">${CC_LOGO}<div style="flex:1;min-width:200px"><b>${cc.last_error ? 'เชื่อมต่อไม่สำเร็จ' : 'เชื่อมต่อแล้ว'}</b> <span class="chip ${cc.last_error ? 'bad' : 'good'}">${cc.last_error ? esc(ERR[cc.last_error] || cc.last_error) : 'ทำงานอยู่'}</span>
-          <div class="muted" style="font-size:13px;margin-top:2px">${cc.last_sync_at ? `ดึงบิลล่าสุด ${thDateTime(cc.last_sync_at)}${r ? ` · ออกใหม่ ${r.created} ใบ · แจ้ง CapCourt ${r.reported} รายการ` : ''}` : 'ยังไม่เคยดึงบิล'} · ดึงอัตโนมัติทุกชั่วโมง (CapCourt ออกบิลวันที่ 1 หลัง 06:00)</div></div>
+          <div class="muted" style="font-size:13px;margin-top:2px">${cc.last_sync_at ? `ดึงบิลล่าสุด ${thDateTime(cc.last_sync_at)}${r ? ` · ออกใหม่ ${r.created} ใบ${r.updated ? ` · ปรับยอดตาม CapCourt ${r.updated} ใบ` : ''} · แจ้ง CapCourt ${r.reported} รายการ` : ''}` : 'ยังไม่เคยดึงบิล'} · ดึงอัตโนมัติทุกชั่วโมง (CapCourt ออกบิลวันที่ 1 หลัง 06:00)</div></div>
           <button class="btn sm ghost danger" data-off>ตัดการเชื่อมต่อ</button></div>
 
         <div class="card card-pad"><h2>การออกเอกสาร</h2>

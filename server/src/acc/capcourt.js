@@ -74,6 +74,11 @@ export function toDocBody(inv, cfg, { vatRegistered, contactId, items = new Map(
   };
 }
 
+// Has CapCourt changed the amounts of a bill Centel already issued? (total or VAT mode)
+export function ccChanged(doc, inv) {
+  return Math.abs(Number(doc.total) - Number(inv.total)) > 0.005 || doc.price_mode !== (inv.prices_include_vat ? 'incl' : 'excl');
+}
+
 // Contact fields for a venue Centel has not seen yet.
 export function venueContact(v) {
   const address = [v.address, v.province].filter(Boolean).join(' ').trim();

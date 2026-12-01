@@ -15,7 +15,7 @@ import { CATS } from './cats.js';
 import { mountUsers, guard, permsOf, inviteInfo, issuerOf } from './users.js';
 import { mountCentel, startReminderJob } from './centel.js';
 import { ACC_BASE, MCP_PATH } from '../oauth.js';
-import { CC_KINDS, DEFAULT_BASE, ccFetch, cleanBase, cleanKey, reportFor, sinceMonth, toDocBody, venueContact } from './capcourt.js';
+import { CC_KINDS, DEFAULT_BASE, ccChanged, ccFetch, cleanBase, cleanKey, reportFor, sinceMonth, toDocBody, venueContact } from './capcourt.js';
 import * as BL from './billing.js';
 
 const router = express.Router();
@@ -1145,7 +1145,7 @@ export async function syncCapcourt(userId, bizId, { fetchImpl } = {}) {
     req.biz = loaded.biz;
     const { row } = loaded;
     const cfg = row.settings || {};
-    const out = { created: [], reported: 0, voided: [], errors: [] };
+    const out = { created: [], updated: [], reported: 0, voided: [], errors: [] };
     const call = (path, opts) => ccFetch(row.base_url, row.api_key, path, { ...opts, fetchImpl });
     let invoices = [];
     try {
@@ -1163,6 +1163,18 @@ export async function syncCapcourt(userId, bizId, { fetchImpl } = {}) {
           const have = (await db.query("select * from acc_docs where business_id = $1 and ext_source = 'capcourt' and ext_id = $2", [bizId, inv.id])).rows[0];
           if (have) {
             if (inv.status === 'void' && have.status === 'open') return { voided: await ccVoid(db, req, have, `CapCourt ยกเลิกบิล ${inv.number}`) };
+            // CapCourt repriced a bill still waiting for payment (e.g. VAT now added on top): follow it, same number.
+            if (inv.status === 'issued' && have.status === 'open' && ccChanged(have, inv)) {
+              const live = (await db.query("select 1 from acc_docs where ref_id = $1 and type = 'RE' and status <> 'void'", [have.id])).rowCount;
+              if (live) return null;
+              const items = new Map((await db.query('select id, name, account from acc_items where business_id = $1', [bizId])).rows.map((i) => [i.id, i]));
+              const d = await buildDoc(db, req, toDocBody(inv, cfg, { vatRegistered: req.biz.vat_registered, contactId: have.contact_id, items }), have);
+              const doc = (await db.query(
+                `update acc_docs set ${COLS.map((k, i) => `${k} = $${i + 2}`).join(', ')}, updated_at = now() where id = $1 returning *`,
+                [have.id, ...COLS.map((k) => val(k, d[k]))])).rows[0];
+              await afterSave(db, req, doc);
+              return { updated: { number: doc.number, ext_no: inv.number, total: doc.total } };
+            }
             return null;
           }
           // Only bills still waiting for payment; ones settled in CapCourt before connecting stay there.
@@ -1186,6 +1198,7 @@ export async function syncCapcourt(userId, bizId, { fetchImpl } = {}) {
           return { created: { number: doc.number, ext_no: inv.number, total: doc.total } };
         });
         if (r?.created) out.created.push(r.created);
+        if (r?.updated) out.updated.push(r.updated);
         if (r?.voided) out.voided.push(r.voided);
       } catch (e) {
         if (e.code !== '23505') out.errors.push(`${inv.number}: ${e.message}`);
@@ -1209,7 +1222,7 @@ export async function syncCapcourt(userId, bizId, { fetchImpl } = {}) {
         out.errors.push(`${doc.number}: ${e.message}`);
       }
     }
-    const settings = { ...cfg, venueMap, venues: [...venues.values()].slice(0, 500), lastResult: { created: out.created.length, reported: out.reported, voided: out.voided.length, errors: out.errors.length } };
+    const settings = { ...cfg, venueMap, venues: [...venues.values()].slice(0, 500), lastResult: { created: out.created.length, updated: out.updated.length, reported: out.reported, voided: out.voided.length, errors: out.errors.length } };
     await pool.query("update acc_integrations set last_sync_at = now(), last_error = $2, settings = $3 where business_id = $1 and kind = 'capcourt'",
       [bizId, out.errors[0] || null, settings]);
     return out;
