@@ -15,7 +15,8 @@ import { CATS } from './cats.js';
 import { mountUsers, guard, permsOf, inviteInfo, issuerOf } from './users.js';
 import { mountCentel, startReminderJob } from './centel.js';
 import { ACC_BASE, MCP_PATH } from '../oauth.js';
-import { CC_KINDS, DEFAULT_BASE, ccChanged, ccFetch, cleanBase, cleanKey, reportFor, sinceMonth, toDocBody, venueContact } from './capcourt.js';
+import { CC_KINDS, DEFAULT_BASE, ccChanged, ccFetch, cleanBase, cleanKey, docLink, reportFor, sinceMonth, toDocBody, venueContact } from './capcourt.js';
+import * as SC from './slipcheck.js';
 import * as BL from './billing.js';
 
 const router = express.Router();
@@ -50,6 +51,112 @@ router.get('/public/:token', rateLimit(300, 60 * 60000), wrap(async (req, res) =
     if (sig) business.signature = sig;
   }
   res.set('Cache-Control', 'no-store').json({ doc: publicDoc(d, ref), business });
+}));
+
+// The customer pays an invoice with a transfer slip (from the public link, or a connected system
+// such as a CapCourt venue's back office, which forwards it with the link's token). Slip2Go reads it
+// (slipcheck.js); when amount, receiver and date match and the transfer was never used before, the
+// receipt is issued at once as the person who issued the invoice, so the invoice turns paid (and
+// CapCourt hears of it). Anything else stays on the invoice (slip_checks) for the business to check.
+router.post('/public/:token/slip', rateLimit(30, 60 * 60000), wrap(async (req, res) => {
+  const token = String(req.params.token);
+  if (!/^[A-Za-z0-9_-]{32}$/.test(token)) throw bad('not_found', 404);
+  const d0 = (await pool.query('select * from acc_docs where public_token = $1', [token])).rows[0];
+  if (!d0 || d0.type !== 'IV') throw bad('not_found', 404);
+  if (d0.status === 'void') throw bad('doc_void', 409);
+  if (d0.status === 'paid') throw bad('already_received', 409);
+  const mediaType = ['image/jpeg', 'image/png', 'image/webp'].includes(req.body?.mediaType) ? req.body.mediaType : null;
+  const data = typeof req.body?.data === 'string' ? req.body.data.replace(/^data:[^,]*,/, '') : '';
+  if (!mediaType || !data || !/^[A-Za-z0-9+/]+=*$/.test(data)) throw bad('bad_file');
+  const buf = Buffer.from(data, 'base64');
+  if (buf.length > 6 * 1024 * 1024) throw bad('too_large', 413);
+  if (!storageEnabled) throw bad('storage_disabled', 503);
+  const key = `acc/${d0.business_id}/slip-${crypto.randomUUID()}.${mediaType.split('/')[1]}`;
+  await putReceipt(key, buf, mediaType);
+  const via = ['capcourt', 'link'].includes(req.body?.via) ? req.body.via : 'link';
+  const entry = { at: new Date().toISOString(), key, name: str(req.body?.name, 120), via };
+
+  // Read the slip (outside any transaction: it can take seconds).
+  const apiKey = SC.slipKey();
+  const read = apiKey ? await SC.readSlip({ apiKey, image: `data:${mediaType};base64,${data}` }) : { ok: false, code: 'off', message: 'ยังไม่ได้เปิดระบบตรวจสลิปอัตโนมัติ' };
+  const b = (await pool.query('select * from acc_businesses where id = $1', [d0.business_id])).rows[0];
+  const accounts = (await pool.query('select code, sys, bank, active from acc_accounts where business_id = $1', [d0.business_id])).rows;
+  let check = read.ok
+    ? SC.judge(read.slip, d0, SC.receiversOf(b, accounts))
+    : { status: 'error', reason: read.code, message: `${read.message} · รอกิจการตรวจสอบ` };
+
+  // The person who issued the invoice issues the receipt (their rights apply); when they can no
+  // longer issue sales documents the slip waits on the invoice for the business to approve.
+  const save = async (db, doc, receipt) => {
+    const list = [...(doc.slip_checks || []), { ...entry, ...check }].slice(-20);
+    await db.query('update acc_docs set slip_checks = $2 where id = $1', [doc.id, JSON.stringify(list)]);
+    return { receipt };
+  };
+  const noIssuer = () => { check = { ...check, status: 'error', reason: 'no_issuer', message: 'สลิปถูกต้อง แต่ออกใบเสร็จอัตโนมัติไม่ได้ · รอกิจการยืนยัน' }; };
+  const issuer = d0.created_by;
+  let out = null;
+  if (issuer) {
+    out = await asUser(issuer, async (db) => {
+      const doc = (await db.query('select * from acc_docs where id = $1 for update', [d0.id])).rows[0];
+      if (!doc) return null; // no longer a member: RLS hides the invoice
+      if (check.status === 'approved') {
+        const used = (await db.query(
+          `select number from acc_docs where business_id = $1 and id <> $2 and status <> 'void'
+             and (slip_checks @> $3::jsonb or (type = 'RE' and pay->>'ref' = $4)) limit 1`,
+          [doc.business_id, doc.id, JSON.stringify([{ transRef: check.transRef, status: 'approved' }]), check.transRef])).rows[0];
+        if (used || (doc.slip_checks || []).some((x) => x.status === 'approved' && x.transRef === check.transRef)) {
+          check = { ...check, status: 'duplicate', reason: 'duplicate_slip', message: `สลิปนี้เคยใช้ชำระ${used ? ` ${used.number}` : 'ไปแล้ว'} ใช้ซ้ำไม่ได้` };
+        }
+      }
+      if (check.status === 'approved' && doc.status !== 'open') {
+        check = { ...check, status: 'mismatch', reason: doc.status === 'paid' ? 'already_paid' : 'doc_void', message: doc.status === 'paid' ? 'ใบแจ้งหนี้นี้ชำระแล้ว' : 'ใบแจ้งหนี้นี้ถูกยกเลิก' };
+      }
+      if (check.status !== 'approved') return save(db, doc, null);
+      const bz = (await db.query(
+        'select b.*, m.role, m.perms from acc_businesses b join acc_members m on m.business_id = b.id and m.user_id = app_uid() and not m.disabled where b.id = $1',
+        [doc.business_id])).rows[0];
+      if (!bz || permsOf(bz.role, bz.perms).sales < 2) { noIssuer(); return save(db, doc, null); }
+      const rq = { user: { id: issuer }, biz: bz };
+      await db.query('savepoint re');
+      try {
+        const acc = await accountsOf(db, doc.business_id);
+        const day = SC.slipDay(read.slip);
+        const r = await buildDoc(db, rq, {
+          type: 'RE', ref_id: doc.id, date: day,
+          pay: {
+            account: SC.payAccountFor(read.slip, acc.rows, acc.sys), date: day, method: 'transfer',
+            bank: str(check.bank, 120), ref: str(check.transRef, 60), note: 'ตรวจสลิปอัตโนมัติ (Slip2Go)',
+            slips: [{ key, name: entry.name || 'สลิปการโอน' }],
+          },
+        }, null);
+        const prefix = bz.settings?.prefixes?.RE || DEFAULT_PREFIX.RE;
+        const number = await nextNumber(db, doc.business_id, prefix, r.date);
+        const row = (await db.query(
+          `insert into acc_docs (business_id, number, created_by, public_token, ${COLS.join(', ')})
+           values ($1, $2, app_uid(), $3, ${COLS.map((_, i) => `$${i + 4}`).join(', ')}) returning *`,
+          [doc.business_id, number, crypto.randomBytes(24).toString('base64url'), ...COLS.map((k) => val(k, r[k]))])).rows[0];
+        await afterSave(db, rq, row);
+        check.receipt = row.number;
+        return save(db, doc, { number: row.number, url: docLink(row.public_token) });
+      } catch (e) {
+        await db.query('rollback to savepoint re');
+        console.error('slip receipt', d0.id, e.message);
+        noIssuer();
+        return save(db, doc, null);
+      }
+    });
+  }
+  if (!out) {
+    if (check.status === 'approved') noIssuer();
+    const doc = (await pool.query('select id, slip_checks from acc_docs where id = $1', [d0.id])).rows[0];
+    out = await save(pool, doc, null);
+  }
+  if (out.receipt) ccKick(d0.business_id, d0.id).catch(() => {});
+  res.set('Cache-Control', 'no-store').json({
+    status: check.status, reason: check.reason || null, message: check.message,
+    slip: { amount: check.amount ?? null, date: check.date ?? null, receiver: check.receiver || '', bank: check.bank || '' },
+    due: SC.due(d0), receipt: out.receipt,
+  });
 }));
 
 // What an invite link is for, shown on the sign-in page before the person signs in.
@@ -448,7 +555,16 @@ async function contactSnapshot(db, bizId, body) {
   return { id: null, snap: { name: str(c.name, 300) || '', tax_id: str(c.tax_id, 13), branch: str(c.branch, 40), address: str(c.address, 600), phone: str(c.phone, 60), email: str(c.email, 200), is_company: c.is_company !== false } };
 }
 
-function cleanPay(p, acc, date) {
+// Transfer slips / proof of payment kept with the payment: files in the receipts bucket under acc/<business>/.
+function cleanSlips(list, bizId) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  return list.map((x) => (typeof x === 'string' ? { key: x } : x)).filter((x) => x && typeof x.key === 'string'
+    && x.key.startsWith(`acc/${bizId}/`) && x.key.length <= 200 && !seen.has(x.key) && seen.add(x.key))
+    .slice(0, 10).map((x) => ({ key: x.key, name: str(x.name, 120) }));
+}
+
+function cleanPay(p, acc, date, bizId, keepSlips = []) {
   if (!p || typeof p !== 'object') return null;
   const a = acc.byCode.get(String(p.account || ''));
   if (!isMoneyAccount(a)) throw bad('bad_pay_account');
@@ -461,6 +577,7 @@ function cleanPay(p, acc, date) {
     // Printed on the receipt's payment lines: the bank and the cheque / transfer / card number.
     bank: str(p.bank, 120),
     ref: str(p.ref, 60),
+    slips: p.slips === undefined ? cleanSlips(keepSlips, bizId) : cleanSlips(p.slips, bizId),
   };
 }
 
@@ -536,9 +653,9 @@ async function buildDoc(db, req, body, cur) {
   let pay = cur?.pay || null;
   if (type === 'QT') status = ['open', 'accepted', 'rejected'].includes(body.status) ? body.status : (cur?.status || 'open');
   if (type === 'IV') status = cur?.status || 'open';
-  if (type === 'RE') { status = 'done'; pay = cleanPay(body.pay || { account: acc.sys.cash }, acc, date); }
+  if (type === 'RE') { status = 'done'; pay = cleanPay(body.pay || { account: acc.sys.cash }, acc, date, bizId, cur?.pay?.slips); }
   if (type === 'EX') {
-    if (body.pay !== undefined) pay = body.pay ? cleanPay(body.pay, acc, date) : null;
+    if (body.pay !== undefined) pay = body.pay ? cleanPay(body.pay, acc, date, bizId, cur?.pay?.slips) : null;
     status = pay ? 'paid' : 'open';
   }
   let whtCert = cur?.wht_cert || null;
@@ -606,7 +723,7 @@ biz.get('/docs', wrap(async (req, res) => {
   if (q.via === 'ai') where.push('created_via is not null');
   const rows = await tx(req, async (db) => (await db.query(
     `select id, type, number, status, date, due_date, contact_id, contact->>'name' as contact_name, tax_invoice,
-            subtotal, vat, total, wht, ref_id, (pay->>'date') as paid_date, created_at,
+            subtotal, vat, total, wht, ref_id, (pay->>'date') as paid_date, coalesce(jsonb_array_length(case when jsonb_typeof(pay->'slips') = 'array' then pay->'slips' end), 0) as slip_count, created_at,
             attachment, ref_title, project, lines->0->>'cat' as cat, lines->0->>'account' as account, jsonb_array_length(lines) as line_count, public_token is not null as shared, ext_no,
             created_via
      from acc_docs where ${where.join(' and ')} order by date desc, number desc limit 2000`, p)).rows);
@@ -633,6 +750,8 @@ biz.get('/docs/:id', wrap(async (req, res) => {
     return { doc, ref, children, journal };
   });
   out.issuer = await issuerOf(out.doc.created_by);
+  await withSlipUrls(out.doc.pay);
+  if (out.doc.slip_checks?.length) await withSlipUrls({ slips: out.doc.slip_checks });
   res.json(out);
 }));
 
@@ -690,13 +809,48 @@ biz.post('/docs/:id/pay', wrap(async (req, res) => {
     if (!cur) throw bad('not_found', 404);
     if (cur.status === 'void') throw bad('doc_void', 409);
     const acc = await accountsOf(db, B(req));
-    const pay = req.body?.pay ? cleanPay(req.body.pay, acc, bangkokToday()) : null;
+    const pay = req.body?.pay ? cleanPay(req.body.pay, acc, bangkokToday(), B(req)) : null;
     const row = (await db.query('update acc_docs set pay = $2, status = $3, updated_at = now() where id = $1 returning *',
       [cur.id, pay ? JSON.stringify(pay) : null, pay ? 'paid' : 'open'])).rows[0];
     await afterSave(db, req, row);
     return row;
   });
   res.json({ doc });
+}));
+
+// Short-lived links to show each slip; a missing bucket leaves them without one.
+async function withSlipUrls(pay) {
+  if (!pay?.slips?.length || !storageEnabled) return pay;
+  await Promise.all(pay.slips.map(async (x) => { x.url = await receiptUrl(x.key).catch(() => null); }));
+  return pay;
+}
+
+// Upload one transfer slip (image or PDF). Answers the key to put in pay.slips, and a link to show it.
+biz.post('/slips', rateLimit(120, 60 * 60000), wrap(async (req, res) => {
+  const mediaType = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'].includes(req.body?.mediaType) ? req.body.mediaType : null;
+  const data = typeof req.body?.data === 'string' ? req.body.data : '';
+  if (!mediaType || !data) throw bad('bad_file');
+  if (!storageEnabled) throw bad('storage_disabled', 503);
+  const buf = Buffer.from(data, 'base64');
+  if (buf.length > 8 * 1024 * 1024) throw bad('too_large', 413);
+  const key = `acc/${B(req)}/slip-${crypto.randomUUID()}.${mediaType === 'application/pdf' ? 'pdf' : mediaType.split('/')[1]}`;
+  await putReceipt(key, buf, mediaType);
+  res.json({ key, name: str(req.body.name, 120), url: await receiptUrl(key) });
+}));
+
+// Replace the slips on a receipt or a paid expense without editing the document (the books do not change).
+biz.post('/docs/:id/slips', wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw bad('not_found', 404);
+  const pay = await tx(req, async (db) => {
+    const cur = (await db.query('select id, type, status, pay from acc_docs where id = $1 and business_id = $2 for update', [req.params.id, B(req)])).rows[0];
+    if (!cur) throw bad('not_found', 404);
+    if (cur.status === 'void') throw bad('doc_void', 409);
+    if (!cur.pay) throw bad('not_paid', 409);
+    const next = { ...cur.pay, slips: cleanSlips(req.body?.slips, B(req)) };
+    await db.query('update acc_docs set pay = $2, updated_at = now() where id = $1', [cur.id, JSON.stringify(next)]);
+    return next;
+  });
+  res.json({ pay: await withSlipUrls(pay) });
 }));
 
 biz.post('/docs/:id/status', wrap(async (req, res) => {
@@ -1473,6 +1627,13 @@ function publicDoc(d, ref) {
     discount: d.discount, subtotal: d.subtotal, vat_base: d.vat_base, vat: d.vat, total: d.total, wht: d.wht,
     pay: d.pay ? { date: d.pay.date, method: d.pay.method, bank: d.pay.bank || null, ref: d.pay.ref || null } : null, notes: d.notes,
     ref: ref ? { type: ref.type, number: ref.number, date: ref.date } : null,
+    // Paying an open invoice with a transfer slip (POST /public/:token/slip), and how the last one went.
+    slip: d.type === 'IV' ? {
+      open: d.status === 'open' && storageEnabled,
+      auto: !!SC.slipKey(),
+      due: SC.due(d),
+      last: (() => { const c = (d.slip_checks || []).at(-1); return c ? { at: c.at, status: c.status, message: c.message, receipt: c.receipt || null } : null; })(),
+    } : null,
   };
 }
 
