@@ -55,8 +55,9 @@ export async function readSlip({ apiKey, image, fetchImpl = fetch }) {
   };
 }
 
-const TITLES = /^(นางสาว|นาง|นาย|น\.ส\.|ด\.ช\.|ด\.ญ\.|บริษัท|บจก\.?|หจก\.?|mr\.?|mrs\.?|ms\.?|miss|company)\s*/i;
-const tokens = (v) => String(v || '').trim().toLowerCase().replace(TITLES, '').replace(/[.()]/g, ' ').split(/\s+/).filter(Boolean);
+const TITLES = /^(นางสาว|นาง|นาย|น\.ส\.|ด\.ช\.|ด\.ญ\.|บริษัท|บมจ\.?|บจก\.?|หจก\.?|ห้างหุ้นส่วนจำกัด|mr\.?|mrs\.?|ms\.?|miss|company)\s*/i;
+const SUFFIX = /\s*(จำกัด\s*\(มหาชน\)|จำกัด|\(มหาชน\)|co\.?,?\s*ltd\.?|company limited|limited|ltd\.?|plc\.?|inc\.?)\s*$/i;
+const tokens = (v) => String(v || '').trim().toLowerCase().replace(TITLES, '').replace(SUFFIX, '').replace(/[.(),&]/g, ' ').split(/\s+/).filter(Boolean);
 
 // Masked slip values keep some real digits ("xxx-xxx-6699", "xxx-x-x5366-x"): every visible digit
 // must match the account, or the visible tail (4+ digits) must end it.
@@ -69,12 +70,14 @@ export function maskedMatches(masked, full) {
   return /^\d{4,}$/.test(tail) && f.includes(tail);
 }
 
-// Slips show the first word in full and shorten the rest ("นาย ฐิติวุฒิ จ", "บจก. แคปคอร์ท").
+// Slips show the name in full and may shorten the last word or drop the end ("นาย ฐิติวุฒิ จ",
+// "บจก. เค แอนด์ บี เทค อินโนเวชั่น กรุ๊ป"): every word must match ours in order, the last one may be its start.
+// A one-word name only counts when ours is that one word too.
 export function nameMatches(slipName, ours) {
   const a = tokens(slipName);
   const b = tokens(ours);
-  if (!a.length || !b.length || a[0] !== b[0]) return false;
-  return !a[1] || !b[1] || b[1].startsWith(a[1]);
+  if (!a.length || !b.length || a.length > b.length || (a.length === 1 && b.length > 1)) return false;
+  return a.every((w, i) => (i === a.length - 1 ? b[i].startsWith(w) : b[i] === w));
 }
 
 // Where the business takes money: bank account numbers, PromptPay IDs and names, from the
@@ -121,13 +124,14 @@ export function judge(slip, doc, rcv, { nowMs = Date.now() } = {}) {
   if (!Number.isFinite(slip.amount) || Math.abs(slip.amount - want) > 0.005) {
     return no('amount_mismatch', `ยอดในสลิป ${Number.isFinite(slip.amount) ? baht(slip.amount) : '?'} ไม่ตรงกับยอดที่ต้องชำระ ${baht(want)}`);
   }
-  // An account number on the slip must be one of ours; a PromptPay (proxy) one of our PromptPay IDs
-  // or accounts; with neither, the receiver's name must match one of ours.
-  const named = () => rcv.names.some((n) => nameMatches(r.name, n));
-  let ours;
-  if (r.account) ours = rcv.numbers.some((n) => maskedMatches(r.account, n)) || (!rcv.numbers.length && named());
-  else if (r.proxy) ours = [...rcv.promptpay, ...rcv.numbers].some((n) => maskedMatches(r.proxy, n)) || named();
-  else ours = named();
+  // The money reached us when the slip shows one of our account numbers, one of our PromptPay IDs,
+  // or our name (the bank's own record of the account holder). A PromptPay ID pays into whichever
+  // bank account it is linked to, which need not be one listed in the settings, so a name match is
+  // enough on its own.
+  const named = rcv.names.some((n) => nameMatches(r.name, n));
+  const ours = named
+    || (!!r.account && rcv.numbers.some((n) => maskedMatches(r.account, n)))
+    || (!!r.proxy && [...rcv.promptpay, ...rcv.numbers].some((n) => maskedMatches(r.proxy, n)));
   if (!ours) return no('receiver_mismatch', `ผู้รับในสลิป (${r.name || r.account || r.proxy || 'ไม่ทราบ'}) ไม่ใช่บัญชีรับเงินของกิจการ`);
   const paid = Date.parse(slip.date);
   if (!Number.isFinite(paid) || paid > nowMs + 5 * 60000) return no('bad_date', 'วันเวลาในสลิปไม่ถูกต้อง');
