@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import http from 'node:http';
-import { cleanBase, cleanKey, reportFor, sinceMonth, toDocBody, venueContact } from '../src/acc/capcourt.js';
+import { ccChanged, cleanBase, cleanKey, reportFor, sinceMonth, toDocBody, venueContact } from '../src/acc/capcourt.js';
 import { computeTotals } from '../src/acc/ledger.js';
 
 const BILL = {
@@ -34,6 +34,24 @@ test('a CapCourt bill becomes an invoice with the same total, not a tax invoice'
   // Not VAT registered: no VAT, the same amount due.
   const plain = toDocBody(BILL, {}, { vatRegistered: false, contactId: 'c' });
   assert.equal(computeTotals(plain.lines, { priceMode: plain.price_mode, vatRate: plain.vat_rate }).total, 1121.5);
+});
+
+// The same bill once CapCourt adds VAT on top of the line total (1,121.50 net + 7% = 1,200.01).
+const BILL_EXCL = { ...BILL, prices_include_vat: false, subtotal: '1121.50', vat: '78.51', total: '1200.01' };
+
+test('VAT on top: line total is the net and 7% is added', () => {
+  const body = toDocBody(BILL_EXCL, {}, { vatRegistered: true, contactId: 'c' });
+  assert.equal(body.price_mode, 'excl');
+  const t = computeTotals(body.lines, { priceMode: body.price_mode, vatRate: body.vat_rate });
+  assert.equal(t.subtotal, 1121.5);
+  assert.equal(t.vat, 78.51);
+  assert.equal(t.total, 1200.01);
+});
+
+test('a repriced bill is noticed', () => {
+  assert.equal(ccChanged({ total: 1121.5, price_mode: 'incl' }, BILL), false);
+  assert.equal(ccChanged({ total: 1121.5, price_mode: 'incl' }, BILL_EXCL), true);
+  assert.equal(ccChanged({ total: 1200.01, price_mode: 'excl' }, BILL_EXCL), false);
 });
 
 test('mapped items name the lines and pick the income account', () => {
@@ -147,6 +165,29 @@ e2e('connect, issue the bill once, receipt reports payment back', async () => {
     assert.equal(page.integration.settings.venues[0].code, 'welcomedink');
   } finally {
     await A.del(P, { confirm: 'บริษัท แคปคอร์ท จำกัด' });
+    cc.server.close();
+  }
+});
+
+e2e('an unpaid bill CapCourt reprices is updated here, same number', async () => {
+  const cc = await fakeCapcourt();
+  const A = agent();
+  const run = crypto.randomBytes(4).toString('hex');
+  await A.post('/auth/register', { email: `cr${run}@t.dev`, password: 'password-a', name: 'A' });
+  const biz = (await A.post('/acc/businesses', { name: 'ทดสอบ VAT', vat_registered: true })).id;
+  const P = `/acc/b/${biz}`;
+  try {
+    await A.put(`${P}/integrations/capcourt`, { base_url: cc.base, api_key: KEY });
+    const first = (await A.post(`${P}/integrations/capcourt/sync`)).result;
+    Object.assign(cc.bills[0], BILL_EXCL);
+    const r = (await A.post(`${P}/integrations/capcourt/sync`)).result;
+    assert.equal(r.updated.length, 1);
+    assert.equal(r.updated[0].number, first.created[0].number);
+    const [doc] = (await A.get(`${P}/docs?type=IV`)).docs;
+    assert.equal(Number(doc.total), 1200.01);
+    assert.equal((await A.post(`${P}/integrations/capcourt/sync`)).result.updated.length, 0, 'once');
+  } finally {
+    await A.del(P, { confirm: 'ทดสอบ VAT' });
     cc.server.close();
   }
 });
