@@ -47,6 +47,14 @@ test('judge: amount, receiver and date', () => {
   assert.ok(maskedMatches('xxx-x-x6789-x', '1234567890'));
   assert.ok(!maskedMatches('xxx-x-x6788-x', '1234567890'));
   assert.ok(nameMatches('บจก. แคปคอร์ท', 'บริษัท แคปคอร์ท จำกัด'));
+  // Paid by PromptPay into a bank account that is not listed: the bank's account name is ours.
+  const kb = receiversOf({ name: 'บริษัท เค แอนด์ บี เทค อินโนเวชั่น กรุ๊ป จำกัด', settings: { banks: [{ bank: 'กสิกรไทย', number: '123-4-56789-0' }], promptpay: { id: '0505567009017' } } });
+  assert.equal(judge(slip({ receiver: { name: 'บจก. เค แอนด์ บี เทค อินโนเวชั่น กรุ๊ป', account: 'xxx-x-x1111-x' } }), doc, kb, { nowMs: now }).status, 'approved');
+  assert.equal(judge(slip({ receiver: { name: 'บจก. เค แอนด์ บี เทค', proxy: 'xxxxxxxxx9017' } }), doc, kb, { nowMs: now }).status, 'approved');
+  assert.equal(judge(slip({ receiver: { name: 'นาย เค ใจดี', account: 'xxx-x-x1111-x' } }), doc, kb, { nowMs: now }).reason, 'receiver_mismatch');
+  assert.ok(nameMatches('K & B TECH INNOVATION GROUP CO., LTD.', 'K&B Tech Innovation Group Co., Ltd.') || nameMatches('K B TECH INNOVATION', 'K & B Tech Innovation Group Co., Ltd.'));
+  assert.ok(nameMatches('นาย ฐิติวุฒิ จ', 'ฐิติวุฒิ จามรมาน'));
+  assert.ok(!nameMatches('เค', 'เค แอนด์ บี'));
 });
 
 const A = agent();
