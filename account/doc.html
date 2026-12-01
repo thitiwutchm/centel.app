@@ -18,17 +18,67 @@
     .pub-bar .btn { height: 34px; }
     .pub-bar .btn:not(.primary), .pub-bar select { color: var(--ink); background: var(--panel); }
     @media (max-width: 520px) { .pub-bar { flex-wrap: wrap; } }
+    .pub-slip { max-width: 210mm; margin: 0 auto 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+    .pub-slip > div { flex: 1 1 240px; }
+    .pub-slip small { display: block; color: var(--muted); }
+    .pub-slip.ok { border-color: var(--good); background: var(--good-soft); }
+    .pub-slip.bad { border-color: var(--bad); background: var(--bad-soft); }
   </style>
 </head>
 <body>
   <div id="app">
     <div class="pub-bar"><div><b data-n>กำลังโหลด…</b><small>ส่งผ่าน Centel Account</small></div><div class="actions" data-acts hidden><select data-lang aria-label="ภาษาเอกสาร" style="width:auto;height:34px"><option value="th">ไทย</option><option value="en">English</option></select><button class="btn" data-print>พิมพ์</button><button class="btn primary" data-pdf>ดาวน์โหลด PDF</button></div></div>
-    <div class="pub-body"><div class="paper-wrap" data-paper></div></div>
+    <div class="pub-body"><div class="pub-slip" data-slip hidden></div><div class="paper-wrap" data-paper></div></div>
   </div>
   <div id="print"></div>
   <script src="vendor/qrcode.min.js"></script>
   <script src="thai.js?v=9"></script>
   <script>
+    // ชำระด้วยสลิป: an open invoice takes a transfer slip; Slip2Go checks it and the receipt is issued at once.
+    const baht = (n) => '฿' + Number(n).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    async function shrink(file) {
+      const img = await createImageBitmap(file);
+      const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      return c.toDataURL('image/jpeg', 0.9).split(',')[1];
+    }
+    function slipBox(doc, token) {
+      const box = document.querySelector('[data-slip]');
+      const s = doc.slip;
+      if (!s || (!s.open && !(s.last && s.last.receipt))) return;
+      const draw = (state, html) => {
+        box.className = 'pub-slip' + (state ? ' ' + state : '');
+        box.innerHTML = html;
+        box.hidden = false;
+        const fi = box.querySelector('input[type=file]');
+        if (fi) fi.onchange = () => { if (fi.files[0]) send(fi.files[0]); };
+      };
+      const pick = (label) => `<label class="btn primary">${label}<input type="file" accept="image/*" hidden></label>`;
+      const ask = () => draw('', `<div><b>ชำระแล้ว? แนบสลิปการโอน</b><small>ยอดที่ต้องชำระ ${baht(s.due)} · ${s.auto ? 'ระบบตรวจสลิปกับธนาคารและออกใบเสร็จให้ทันที' : 'กิจการจะตรวจสอบและออกใบเสร็จให้'}</small></div>${pick('แนบสลิป')}`);
+      const send = async (file) => {
+        draw('', '<div><b>กำลังตรวจสลิป…</b><small>ใช้เวลาไม่กี่วินาที</small></div>');
+        try {
+          const res = await fetch('/api/acc/public/' + encodeURIComponent(token) + '/slip', {
+            method: 'POST', headers: { 'content-type': 'application/json', 'x-centel': '1' },
+            body: JSON.stringify({ mediaType: 'image/jpeg', data: await shrink(file), name: file.name }),
+          });
+          const r = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(r.error === 'already_received' ? 'ใบแจ้งหนี้นี้ชำระแล้ว' : r.error === 'too_many_requests' ? 'ส่งสลิปถี่เกินไป ลองใหม่อีกสักครู่' : 'ส่งสลิปไม่สำเร็จ');
+          if (r.status === 'approved') {
+            draw('ok', `<div><b>ชำระเงินเรียบร้อย ขอบคุณครับ</b><small>${esc(r.message)}${r.receipt ? ' · ใบเสร็จ ' + esc(r.receipt.number) : ''}</small></div>${r.receipt ? `<a class="btn primary" href="${esc(r.receipt.url)}">ดูใบเสร็จ</a>` : ''}`);
+          } else {
+            draw('bad', `<div><b>${r.status === 'error' ? 'ได้รับสลิปแล้ว รอตรวจสอบ' : 'สลิปไม่ผ่านการตรวจ'}</b><small>${esc(r.message)}</small></div>${pick('ส่งสลิปใหม่')}`);
+          }
+        } catch (e) { draw('bad', `<div><b>${esc(e.message || 'ส่งสลิปไม่สำเร็จ')}</b></div>${pick('ลองอีกครั้ง')}`); }
+      };
+      const l = s.last;
+      if (l && l.receipt) draw('ok', `<div><b>ชำระเงินแล้ว</b><small>ใบเสร็จ ${esc(l.receipt)}</small></div>`);
+      else if (l && l.status === 'error') draw('', `<div><b>ได้รับสลิปแล้ว รอตรวจสอบ</b><small>${esc(l.message)}</small></div>${pick('ส่งสลิปใหม่')}`);
+      else ask();
+    }
     (async () => {
       const T = window.Thai;
       const token = new URLSearchParams(location.search).get('t') || '';
@@ -69,6 +119,7 @@
           pdf.textContent = label;
         };
         if (new URLSearchParams(location.search).get('pdf') === '1') pdf.click();
+        slipBox(doc, token);
       } catch {
         name.textContent = 'ไม่พบเอกสาร';
         wrap.innerHTML = '<div class="empty"><b>ลิงก์นี้ใช้ไม่ได้แล้ว</b>ติดต่อผู้ส่งเอกสารเพื่อขอลิงก์ใหม่</div>';

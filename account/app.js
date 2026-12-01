@@ -532,6 +532,9 @@
   /* ---------- Transfer slips (pay.slips): proof of payment on receipts and paid expenses ---------- */
 
   const isPdfKey = (k) => /\.pdf$/i.test(k || '');
+  // Slips customers sent for an invoice (doc.slip_checks), as Slip2Go judged them.
+  const SLIP_LABEL = { approved: 'ผ่าน · ออกใบเสร็จแล้ว', mismatch: 'ไม่ตรง', duplicate: 'สลิปซ้ำ', error: 'รอตรวจสอบ' };
+  const SLIP_TONE = { approved: 'good', mismatch: 'bad', duplicate: 'bad', error: 'warn' };
   // Full-screen viewer for one slip, with arrows when there are more. Links are fetched fresh (they last 5 minutes).
   async function viewSlips(list, at = 0) {
     let i = at;
@@ -1155,6 +1158,13 @@
         doc.lines = [{ ...blankLine(type), name: pick.name, desc: pick.description || '', unit: pick.unit || '', price: Number(type === 'EX' && Number(pick.cost) ? pick.cost : pick.price), itemId: pick.id, ...(type !== 'EX' && pick.account ? { account: pick.account } : {}) }];
       }
       if (type === 'RE') doc.pay = { date: T.today(), account: sysAcc('bank') || sysAcc('cash'), method: 'transfer', fee: 0 };
+      // รับชำระจากสลิปที่ลูกค้าส่งมา (#/new/RE?from=<IV>&slip=<n>): the slip, its date and reference fill the payment.
+      const sc = type === 'RE' && src?.type === 'IV' && q.get('slip') != null ? (src.slip_checks || [])[Number(q.get('slip'))] : null;
+      if (sc) {
+        const day = sc.date && !Number.isNaN(Date.parse(sc.date)) ? new Date(Date.parse(sc.date) + 7 * 3600e3).toISOString().slice(0, 10) : T.today();
+        Object.assign(doc.pay, { date: day, ref: sc.transRef || '', bank: sc.bank || '', slips: [{ key: sc.key, name: sc.name || 'สลิปการโอน' }] });
+        doc.date = day;
+      }
       // A draft an AI app saved: its fields fill the form; saving issues it (draft_id).
       if (draft) {
         const d = draft.body || {};
@@ -2199,6 +2209,12 @@
             ${doc.ref_no ? `<dt>เลขที่บิลผู้ขาย</dt><dd>${esc(doc.ref_no)}</dd>` : ''}
           </dl>
           ${doc.attachment ? '<button class="btn sm" style="margin-top:12px" data-act="file">ดูไฟล์บิลที่แนบ</button>' : ''}</div>
+          ${t === 'IV' && doc.slip_checks?.length ? `<div class="card card-pad"><h2>สลิปจากลูกค้า <span class="chip">${doc.slip_checks.length}</span></h2><div class="slipchecks">${doc.slip_checks.map((c, n) => ({ c, n })).reverse().map(({ c, n }) => `<div class="sc-row">
+            <button type="button" class="slip-th" data-scv="${n}" title="ดูสลิป">${c.url ? `<img src="${esc(c.url)}" alt="" loading="lazy">` : '<span>รูป</span>'}</button>
+            <div class="sc-info"><div><span class="chip ${SLIP_TONE[c.status] || ''}">${esc(SLIP_LABEL[c.status] || c.status)}</span>${c.amount != null ? ` <b class="num">${money(c.amount)}</b>` : ''}</div>
+              <div class="muted" style="font-size:12px">${esc(c.message || '')}</div>
+              <div class="muted" style="font-size:12px">${c.at ? esc(new Date(c.at).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok', dateStyle: 'medium', timeStyle: 'short' })) : ''}${c.via === 'capcourt' ? ' · ส่งจาก CapCourt' : ''}${c.receiver ? ` · ผู้รับ ${esc(c.receiver)}` : ''}</div>
+              ${c.status !== 'approved' && live && doc.status === 'open' && can('sales', 2) ? `<a class="btn sm" style="margin-top:6px" href="#/new/RE?from=${doc.id}&slip=${n}">ตรวจแล้ว ออกใบเสร็จจากสลิปนี้</a>` : ''}</div></div>`).join('')}</div></div>` : ''}
           ${doc.pay && (t === 'RE' || t === 'EX') ? `<div class="card card-pad"><h2>สลิปการโอน${doc.pay.slips?.length ? ` <span class="chip">${doc.pay.slips.length}</span>` : ''}</h2><div data-docslips></div></div>` : ''}
           <div class="card card-pad"><div class="actions">${more.join('')}</div></div>
           ${ref || children.length ? `<div class="card card-pad"><h2>เอกสารที่เกี่ยวข้อง</h2><div class="rel">
@@ -2230,6 +2246,10 @@
     };
     preview();
     main.addEventListener('change', (e) => { if (e.target.closest('[data-po]')) preview(); });
+    main.addEventListener('click', (e) => {
+      const v = e.target.closest('[data-scv]');
+      if (v) viewSlips(doc.slip_checks, Number(v.dataset.scv));
+    });
     const sb = $('[data-docslips]', main);
     if (sb) {
       const slips = Array.isArray(doc.pay.slips) ? doc.pay.slips : (doc.pay.slips = []);

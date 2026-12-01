@@ -1108,3 +1108,9 @@ button.bs-empty:hover .bs-illo { transform: translateY(-2px); transition: transf
 .slip-view .sv-nav.prev { left: 14px; }
 .slip-view .sv-nav.next { right: 14px; }
 .slip-view .sv-bar .btn { color: var(--ink); background: var(--panel); }
+
+/* Slips customers sent for an invoice (doc.slip_checks) */
+.slipchecks { display: grid; gap: 12px; }
+.sc-row { display: grid; grid-template-columns: 64px 1fr; gap: 12px; align-items: start; }
+.sc-row .slip-th { width: 64px; height: 80px; }
+.sc-info { display: grid; gap: 3px; min-width: 0; }
