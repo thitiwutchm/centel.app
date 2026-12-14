@@ -1,0 +1,163 @@
+// ติดเงิน share links (migrations/052_iou_share.sql): one link per person who owes me money,
+// centel.app/iou/<slug>-<token>, that they can open without signing in. The page lists only
+// what that person still owes me (dir 'owed'), and for anything I put on a credit card, when
+// the card's statement is cut and when to pay it back by. It never shows wallets, other
+// people, what I owe them, or anything else of mine; just my nickname.
+//
+// Only the token opens the page (13 characters, about 76 bits); the slug in front of it is a
+// friendly word for the person and is never looked up. A new token stops the old link at once.
+import crypto from 'node:crypto';
+import express from 'express';
+import { pool, asUser } from './db.js';
+import { requireUser, rateLimit } from './auth.js';
+
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+const bad = (msg, status = 400) => Object.assign(new Error(msg), { status, expose: true });
+const isUuid = (s) => typeof s === 'string' && /^[0-9a-f-]{36}$/i.test(s);
+
+// No '-' (it separates slug and token) and no look-alike characters (0/O, 1/l/I).
+const ALPHA = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+export function newToken(n = 13) {
+  const b = crypto.randomBytes(n * 2);
+  let out = '';
+  for (let i = 0; out.length < n && i < b.length; i++) if (b[i] < 228) out += ALPHA[b[i] % 57];
+  return out.length === n ? out : newToken(n);
+}
+export const personKey = (s) => String(s || '').trim().toLowerCase();
+// a-z, 0-9 and '_' only, up to 24: "P'Nan" → "pnan". Empty for a Thai-only name.
+export const cleanSlug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9_]+/g, '').slice(0, 24);
+// 10-digit phone, 13-digit citizen / tax id or 15-digit e-wallet id; anything else is dropped.
+export const cleanPromptPay = (s) => { const d = String(s || '').replace(/\D/g, ''); return [10, 13, 15].includes(d.length) ? d : null; };
+export const sharePath = (r) => `/iou/${r.slug ? `${r.slug}-` : ''}${r.token}`;
+
+/* ---------- Card dates ----------
+   Spent on day D with a card whose statement is cut on day C: it is on this month's
+   statement when D ≤ C, else next month's. The card bill is due on the first due day after
+   that cut. Short months clamp (cut day 31 → 30 Nov, 28/29 Feb). */
+const dim = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+const ymd = (y, m, d) => `${y}-${String(m).padStart(2, '0')}-${String(Math.min(d, dim(y, m))).padStart(2, '0')}`;
+const next = (y, m) => (m === 12 ? [y + 1, 1] : [y, m + 1]);
+export function cardDates(date, card) {
+  if (!card || !card.cutDay || !/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return null;
+  let [y, m, d] = date.split('-').map(Number);
+  const c = card.cutDay;
+  if (d > Math.min(c, dim(y, m))) [y, m] = next(y, m);
+  const out = { cut: ymd(y, m, c) };
+  if (card.dueDay) {
+    const [dy, dm] = card.dueDay > c ? [y, m] : next(y, m);
+    out.cardDue = ymd(dy, dm, card.dueDay);
+  }
+  return out;
+}
+
+const left = (o) => {
+  const paid = (o.repaid || []).reduce((s, x) => s + (Number(x.amount) || 0), 0);
+  return Math.max(0, Math.round((Number(o.amount) - paid) * 100) / 100);
+};
+const lastPaid = (o) => (o.repaid || []).reduce((m, x) => (x.date > m ? x.date : m), '');
+
+// What the person sees: their open items, soonest pay-by first, and the last few they paid off.
+export function publicView(owner, share, rows, today = new Date().toISOString().slice(0, 10)) {
+  const items = [];
+  const done = [];
+  for (const o of rows) {
+    const l = left(o);
+    const cd = cardDates(o.date, o.card);
+    const item = {
+      note: o.note || (o.kind === 'advance' ? 'สำรองจ่าย' : 'ยืมเงิน'), kind: o.kind, date: o.date,
+      amount: Number(o.amount), left: l, paid: Math.round((Number(o.amount) - l) * 100) / 100,
+    };
+    if (o.card) item.card = { name: o.card.name, cutDay: o.card.cutDay || undefined, dueDay: o.card.dueDay || undefined };
+    if (cd) Object.assign(item, cd);
+    if (o.due) item.due = o.due;
+    item.payBy = o.due || (cd && (cd.cardDue || cd.cut)) || undefined;
+    if (l > 0) items.push(item);
+    else {
+      const at = lastPaid(o);
+      // Paid off in the last 60 days, so they can see it went through.
+      if (at && (Date.parse(today) - Date.parse(at)) / 864e5 <= 60) done.push({ note: item.note, date: o.date, amount: item.amount, paidOn: at });
+    }
+  }
+  items.sort((a, b) => (a.payBy || '9999').localeCompare(b.payBy || '9999') || a.date.localeCompare(b.date));
+  done.sort((a, b) => b.paidOn.localeCompare(a.paidOn));
+  const total = Math.round(items.reduce((s, x) => s + x.left, 0) * 100) / 100;
+  const payBys = items.map((x) => x.payBy).filter(Boolean).sort();
+  return {
+    owner: { name: owner.nickname || owner.display_name },
+    person: share.person,
+    total,
+    nextPayBy: payBys[0] || null,
+    overdue: items.filter((x) => x.payBy && x.payBy < today).length,
+    items,
+    done: done.slice(0, 10),
+    promptpay: share.promptpay || null,
+    today,
+  };
+}
+
+const bangkokToday = () => new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
+
+/* ---------- Public: GET /api/iou-public/:token ---------- */
+
+export const publicIouRouter = express.Router();
+publicIouRouter.get('/:token', rateLimit(120, 60 * 60000), wrap(async (req, res) => {
+  res.set({ 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer' });
+  const token = String(req.params.token || '');
+  if (!/^[a-zA-Z0-9]{13}$/.test(token)) throw bad('not_found', 404);
+  const share = (await pool.query('select * from iou_shares where token = $1', [token])).rows[0];
+  if (!share) throw bad('not_found', 404);
+  const owner = (await pool.query('select display_name, nickname from users where id = $1', [share.owner_id])).rows[0];
+  if (!owner) throw bad('not_found', 404);
+  const rows = (await pool.query(
+    "select kind, amount, date, due, note, repaid, card from ious where owner_id = $1 and dir = 'owed' and lower(btrim(person)) = $2 order by date, created_at",
+    [share.owner_id, share.person_key])).rows;
+  // The owner's own preview (from the app) does not count as a view.
+  if (req.query.preview !== '1') await pool.query('update iou_shares set views = views + 1, viewed_at = now() where id = $1', [share.id]);
+  res.json(publicView(owner, share, rows, bangkokToday()));
+}));
+
+/* ---------- Owner: /api/iou-shares ---------- */
+
+const shareOut = (r) => ({
+  id: r.id, person: r.person, slug: r.slug || '', token: r.token, path: sharePath(r), promptpay: r.promptpay || '',
+  views: r.views, viewedAt: r.viewed_at || undefined, createdAt: r.created_at,
+});
+
+export const iouShareRouter = express.Router();
+iouShareRouter.use(requireUser);
+
+iouShareRouter.get('/', wrap(async (req, res) => {
+  const rows = await asUser(req.user.id, async (db) => (await db.query('select * from iou_shares order by person')).rows);
+  res.json({ shares: rows.map(shareOut) });
+}));
+
+// Turn a person's link on, change its slug or PromptPay, or (renew: true) give it a new token.
+iouShareRouter.post('/', rateLimit(60, 60 * 60000), wrap(async (req, res) => {
+  const b = req.body || {};
+  const person = String(b.person || '').trim().slice(0, 80);
+  if (!person) throw bad('bad_person');
+  const slug = b.slug === undefined ? cleanSlug(person) : cleanSlug(b.slug);
+  const pp = b.promptpay === undefined ? undefined : cleanPromptPay(b.promptpay);
+  if (b.promptpay && pp === null) throw bad('bad_promptpay');
+  const row = await asUser(req.user.id, async (db) => {
+    const cur = (await db.query('select * from iou_shares where person_key = $1', [personKey(person)])).rows[0];
+    if (!cur) {
+      return (await db.query(
+        'insert into iou_shares (person_key, person, slug, token, promptpay) values ($1, $2, $3, $4, $5) returning *',
+        [personKey(person), person, slug || null, newToken(), pp || null])).rows[0];
+    }
+    return (await db.query(
+      `update iou_shares set person = $2, slug = $3, promptpay = $4, token = $5, updated_at = now(),
+         views = case when $6 then 0 else views end, viewed_at = case when $6 then null else viewed_at end
+       where id = $1 returning *`,
+      [cur.id, person, (b.slug === undefined ? cur.slug : slug) || null, pp === undefined ? cur.promptpay : pp,
+        b.renew ? newToken() : cur.token, !!b.renew])).rows[0];
+  });
+  res.json({ ok: true, share: shareOut(row) });
+}));
+
+iouShareRouter.delete('/:id', wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw bad('bad_id');
+  await asUser(req.user.id, (db) => db.query('delete from iou_shares where id = $1', [req.params.id]));
+  res.json({ ok: true });
+}));

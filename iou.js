@@ -10,13 +10,64 @@
      kind: 'loan' = ยืมเงิน · 'advance' = สำรองจ่าย (paid for the other first)
    When money comes back the person can also record it in a wallet (an income or an expense,
    through the usual add sheet); that entry's id is kept on the repayment as txnId.
-   Signed in, rows sync through /api/ious (server/migrations/043_ious.sql). */
+   Signed in, rows sync through /api/ious (server/migrations/043_ious.sql).
+
+   Card + share link (migration 052): when I paid for someone with a credit card, the row keeps
+   card = { name, cutDay, dueDay?, billId? } (picked from my credit card bills or typed), so we
+   know which statement it lands on and when they should pay me back. Each person who owes me
+   can get a link, centel.app/iou/<slug>-<token> (iou.html, server/src/iouShare.js), that shows
+   only what they owe me and when to pay; I can share, change or turn it off here. */
 
 function iouLeft(o) {
   const paid = (o.repaid || []).reduce((s, x) => s + (Number(x.amount) || 0), 0);
   return Math.max(0, Math.round((o.amount - paid) * 100) / 100);
 }
 const iouOpen = (o) => iouLeft(o) > 0;
+
+/* Card dates (same rule as server/src/iouShare.js cardDates): spent on day D with a card cut
+   on day C lands on this month's statement when D ≤ C, else next month's; the card bill is due
+   on the first due day after that cut. Short months clamp to their last day. */
+function iouCardDates(date, card) {
+  if (!card || !card.cutDay || !/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return null;
+  const dimOf = (y, m) => new Date(y, m, 0).getDate();
+  const at = (y, m, d) => `${y}-${String(m).padStart(2, '0')}-${String(Math.min(d, dimOf(y, m))).padStart(2, '0')}`;
+  const nxt = (y, m) => (m === 12 ? [y + 1, 1] : [y, m + 1]);
+  let [y, m, d] = date.split('-').map(Number);
+  const c = card.cutDay;
+  if (d > Math.min(c, dimOf(y, m))) [y, m] = nxt(y, m);
+  const out = { cut: at(y, m, c) };
+  if (card.dueDay) { const [dy, dm] = card.dueDay > c ? [y, m] : nxt(y, m); out.cardDue = at(dy, dm, card.dueDay); }
+  return out;
+}
+// When they should pay me back: the date I set, else the card bill's due date, else the cut.
+function iouPayBy(o) {
+  if (o.due) return o.due;
+  const cd = o.dir === 'owed' && iouCardDates(o.date, o.card);
+  return cd ? (cd.cardDue || cd.cut) : '';
+}
+// My credit cards: credit card bills (with their cut and due days), then cards typed on earlier rows.
+function iouCards() {
+  const out = [];
+  const seen = new Set();
+  (typeof state !== 'undefined' ? state.bills : []).filter((b) => b.category === 'credit').forEach((b) => {
+    out.push({ billId: b.id, name: b.name, cutDay: b.cutDay || undefined, dueDay: b.type !== 'once' ? b.dueDay || undefined : undefined });
+    seen.add(b.name.trim().toLowerCase());
+  });
+  [...(money.ious || [])].sort((a, b) => b.date.localeCompare(a.date)).forEach((o) => {
+    const c = o.card;
+    if (!c || c.billId || seen.has(c.name.trim().toLowerCase())) return;
+    seen.add(c.name.trim().toLowerCase());
+    out.push({ name: c.name, cutDay: c.cutDay, dueDay: c.dueDay });
+  });
+  return out.slice(0, 8);
+}
+const iouSameCard = (a, b) => !!a && !!b && (a.billId && b.billId ? a.billId === b.billId : !a.billId && !b.billId && a.name.trim().toLowerCase() === b.name.trim().toLowerCase());
+// "💳 KTC · ตัดรอบ 25 ธ.ค. 69" for a row's sub line.
+function iouCardLine(o) {
+  if (o.dir !== 'owed' || !o.card) return '';
+  const cd = iouCardDates(o.date, o.card);
+  return `💳 ${esc(o.card.name)}${cd ? ` ตัดรอบ ${thDate(cd.cut)}` : ''}`;
+}
 // One line saying what happened, e.g. "บอล ยืมเงินฉัน", "ฉันสำรองจ่ายให้ บอล".
 function iouLine(o) {
   const p = o.person || 'ใครสักคน';
@@ -62,7 +113,8 @@ function iouRow(o) {
     <button class="item iou-item${done ? ' done' : ''}" data-iou="${o.id}">
       <div class="ico round iou-ico ${o.dir}">${IOU_EMOJI[o.dir]}</div>
       <div class="main"><div class="name"><span translate="no">${esc(o.note || (o.kind === 'advance' ? 'สำรองจ่าย' : 'ยืมเงิน'))}</span></div>
-        <div class="sub">${esc(iouLine(o))} · ${thDate(o.date)}${o.due && !done ? ` · กำหนดคืน ${thDate(o.due)}` : ''}</div></div>
+        <div class="sub">${esc(iouLine(o))} · ${thDate(o.date)}${!done && iouPayBy(o) ? ` · คืนภายใน ${thDate(iouPayBy(o))}` : ''}</div>
+        ${!done && iouCardLine(o) ? `<div class="sub iou-card-sub">${iouCardLine(o)}</div>` : ''}</div>
       <div class="right"><div class="amt iou-amt ${o.dir}">${done ? 'คืนครบแล้ว' : masked(baht(left))}</div>
         ${part ? `<div class="sub">เต็ม ${baht(o.amount)}</div>` : done ? `<div class="sub">${baht(o.amount)}</div>` : ''}</div>
     </button>`;
@@ -119,6 +171,7 @@ function iouListSheet(dir = '') {
       </div>
       ${gl.length ? gl.map((g) => `
         <div class="section-row iou-person"><span translate="no">${esc(g.name)}</span>
+          ${g.items.some((o) => o.dir === 'owed') ? `<button type="button" class="iou-share-btn${iouShareFor(g.name) ? ' on' : ''}" data-share="${esc(g.name)}">${IOU_LINK_SVG}${iouShareFor(g.name) ? 'ลิงก์' : 'ส่งลิงก์'}</button>` : ''}
           <b class="iou-net ${g.net >= 0 ? 'owed' : 'owe'}">${g.net >= 0 ? 'ติดฉัน' : 'ฉันติด'} ${masked(baht(Math.abs(Math.round(g.net * 100) / 100)))}</b></div>
         <div class="card list-card">${g.items.map(iouRow).join('')}</div>`).join('') : `
         <div class="card empty-card">
@@ -139,12 +192,16 @@ function iouListSheet(dir = '') {
     <div id="iouBody"></div>
   `);
   paint();
+  // Which people already have a link (shown on their share button).
+  if (isCloud()) iouLoadShares().then(() => { if ($('#iouBody')) paint(); });
   $('#iouBody').addEventListener('click', (e) => {
     const f = e.target.closest('[data-iou-f]');
     if (f) { filter = f.dataset.iouF; paint(); return; }
     const tile = e.target.closest('.iou-tile');
     if (tile) { e.stopPropagation(); filter = filter === tile.dataset.dir ? '' : tile.dataset.dir; paint(); return; }
     if (e.target.closest('#iouDoneT')) { showDone = !showDone; paint(); return; }
+    const sh = e.target.closest('[data-share]');
+    if (sh) { iouShareSheet(sh.dataset.share, { back: () => iouListSheet(filter) }); return; }
     const row = e.target.closest('[data-iou]');
     if (row) { const o = (money.ious || []).find((x) => x.id === row.dataset.iou); if (o) iouForm(o, {}, { back: () => iouListSheet(filter) }); }
   });
@@ -201,6 +258,14 @@ function iouForm(o, preset = {}, opts = {}) {
         <div class="tr-body"><label for="iDue">กำหนดคืน</label><span style="flex:1"></span>
           <label class="date-pill iou-due"><span id="iDueTxt"></span><input type="date" id="iDue" value="${d.due || ''}" aria-label="กำหนดคืน"></label>
           <button type="button" class="iou-due-x" id="iDueX" aria-label="ไม่กำหนด" ${d.due ? '' : 'hidden'}>✕</button></div></div>
+      <div class="tr iou-card-row" id="iCardRow"><div class="tr-ico">${svgIcon('card')}</div>
+        <div class="tr-body col"><span class="tr-lab">จ่ายด้วยบัตรเครดิต</span>
+          <div class="chips iou-cards" id="iCards"></div>
+          <div class="iou-card-days" id="iCardDays" hidden>
+            <input id="iCardName" aria-label="ชื่อบัตร" placeholder="ชื่อบัตร เช่น KTC, บัตร KBank" autocomplete="off" translate="no">
+            <label>ตัดรอบ<select id="iCut"></select></label>
+            <label>ครบกำหนด<select id="iCardDue"></select></label>
+          </div></div></div>
     </div>
     <div class="iou-say" id="iSay"></div>
     <p class="hint">จดไว้ดูเท่านั้น ไม่หักจากกระเป๋าเงินและไม่นับในยอดรวม งบประมาณ หรือรายงาน</p>
@@ -208,17 +273,41 @@ function iouForm(o, preset = {}, opts = {}) {
       <div class="section-row"><span>ประวัติการคืน</span><span class="iou-left" id="iLeft"></span></div>
       <div class="card list-card" id="iRepaid"></div>
       <button class="btn" id="iRepay">${d.dir === 'owed' ? 'ได้รับเงินคืน' : 'คืนเงินแล้ว'}</button>
+      ${d.dir === 'owed' ? `<button class="btn ghost" id="iShare">🔗 ส่งลิงก์ให้ <span translate="no">${esc(d.person)}</span> ดูยอดค้าง</button>` : ''}
       <button class="btn danger" id="iDel">ลบรายการ</button>`}
     <div class="save-bar"><button type="button" class="save-pill" id="iSave">${isNew ? 'บันทึกติดเงิน' : 'บันทึก'}</button></div>
   `);
 
-  const read = () => ({ ...d, person: $('#iPerson').value.trim(), amount: num($('#iAmount').value) || 0, note: $('#iNote').value.trim(), date: $('#iDate').value, due: $('#iDue').value || undefined });
+  const read = () => ({ ...d, person: $('#iPerson').value.trim(), amount: num($('#iAmount').value) || 0, note: $('#iNote').value.trim(), date: $('#iDate').value, due: $('#iDue').value || undefined, card: d.dir === 'owed' ? d.card : undefined });
+  // Card chips: none, each of my cards, or another card typed here. A picked card's cut and
+  // due days can be changed for this row only (the bill itself is not touched).
+  const cards = iouCards();
+  if (d.card && !cards.some((c) => iouSameCard(c, d.card))) cards.unshift({ ...d.card });
+  let customCard = false;
+  const dayOpts = (cur, none) => `<option value="">${none}</option>` + Array.from({ length: 31 }, (_, i) => i + 1)
+    .map((n) => `<option value="${n}" ${Number(cur) === n ? 'selected' : ''}>วันที่ ${n}</option>`).join('');
+  const paintCards = () => {
+    const c = d.card;
+    $('#iCards').innerHTML = `<button type="button" class="chip ${!c && !customCard ? 'on' : ''}" data-card="-1">ไม่ใช่บัตร</button>`
+      + cards.map((k, i) => `<button type="button" class="chip ${c && !customCard && iouSameCard(k, c) ? 'on' : ''}" data-card="${i}" translate="no">${esc(k.name)}</button>`).join('')
+      + `<button type="button" class="chip ${customCard ? 'on' : ''}" data-card="new">＋ บัตรอื่น</button>`;
+    $('#iCardDays').hidden = !c && !customCard;
+    $('#iCardName').hidden = !customCard;
+    if (document.activeElement !== $('#iCut')) $('#iCut').innerHTML = dayOpts(c && c.cutDay, 'ไม่ทราบ');
+    if (document.activeElement !== $('#iCardDue')) $('#iCardDue').innerHTML = dayOpts(c && c.dueDay, 'ไม่ทราบ');
+  };
   const paint = () => {
     document.querySelectorAll('#iDir button').forEach((x) => x.classList.toggle('on', x.dataset.dir === d.dir));
     document.querySelectorAll('#iKind button').forEach((x) => x.classList.toggle('on', x.dataset.kind === d.kind));
     $('#iAmtWrap').className = `tr tr-amt ${d.dir === 'owed' ? 'iou-owed' : 'exp'}`;
     const x = read();
-    $('#iSay').innerHTML = `<span class="iou-ico ${d.dir}">${IOU_EMOJI[d.dir]}</span><span>${esc(iouLine(x))}${x.amount ? ` <b>${baht(x.amount)}</b>` : ''}${x.note ? ` · ${esc(x.note)}` : ''}</span>`;
+    const cd = x.dir === 'owed' && iouCardDates(x.date, x.card);
+    const payBy = iouPayBy(x);
+    $('#iSay').innerHTML = `<span class="iou-ico ${d.dir}">${IOU_EMOJI[d.dir]}</span><span>${esc(iouLine(x))}${x.amount ? ` <b>${baht(x.amount)}</b>` : ''}${x.note ? ` · ${esc(x.note)}` : ''}${
+      cd ? `<br><small>💳 ${esc(x.card.name)} ตัดรอบ ${thDate(cd.cut)}${cd.cardDue ? ` · บัตรครบกำหนด ${thDate(cd.cardDue)}` : ''}</small>` : ''}${
+      payBy && x.dir === 'owed' ? `<br><small>คืนภายใน <b>${thDate(payBy)}</b></small>` : ''}</span>`;
+    $('#iCardRow').hidden = d.dir !== 'owed';
+    paintCards();
     const pv = $('#iDate').value;
     $('#iDateTxt').textContent = pv ? `${TH_DOW_FULL[parseDs(pv).getDay()]} ${thDate(pv)}` : 'เลือกวันที่';
     const dv = $('#iDue').value;
@@ -243,6 +332,19 @@ function iouForm(o, preset = {}, opts = {}) {
 
   $('#iDir').addEventListener('click', (e) => { const b = e.target.closest('[data-dir]'); if (b) { d.dir = b.dataset.dir; paint(); } });
   $('#iKind').addEventListener('click', (e) => { const b = e.target.closest('[data-kind]'); if (b) { d.kind = b.dataset.kind; paint(); } });
+  $('#iCards').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-card]');
+    if (!b) return;
+    const v = b.dataset.card;
+    customCard = v === 'new';
+    if (v === '-1') d.card = null;
+    else if (v === 'new') { d.card = { name: '', cutDay: undefined, dueDay: undefined }; $('#iCardName').value = ''; setTimeout(() => $('#iCardName').focus(), 50); }
+    else d.card = { ...cards[Number(v)] };
+    paint();
+  });
+  $('#iCardName').addEventListener('input', () => { if (d.card) d.card.name = $('#iCardName').value.trim(); paint(); });
+  $('#iCut').addEventListener('change', () => { if (d.card) d.card.cutDay = Number($('#iCut').value) || undefined; paint(); });
+  $('#iCardDue').addEventListener('change', () => { if (d.card) d.card.dueDay = Number($('#iCardDue').value) || undefined; paint(); });
   ['#iAmount', '#iPerson', '#iNote'].forEach((s) => $(s).addEventListener('input', paint));
   ['#iDate', '#iDue'].forEach((s) => $(s).addEventListener('change', paint));
   $('#iDueX').addEventListener('click', () => { $('#iDue').value = ''; paint(); });
@@ -265,12 +367,19 @@ function iouForm(o, preset = {}, opts = {}) {
     if (!(x.amount > 0)) { toast('กรุณาใส่จำนวนเงิน'); $('#iAmount').focus(); return false; }
     if (!x.person) { toast('กรุณาใส่ชื่อคน'); $('#iPerson').focus(); return false; }
     if (!x.date) { toast('กรุณาเลือกวันที่'); return false; }
+    if (x.card && !x.card.name) { toast('กรุณาใส่ชื่อบัตร'); $('#iCardName').focus(); return false; }
     return true;
   };
   const clean = (x) => {
     const out = { id: x.id, dir: x.dir, kind: x.kind, person: x.person.slice(0, 80), amount: Math.round(x.amount * 100) / 100, date: x.date, repaid: x.repaid };
     if (x.due) out.due = x.due;
     if (x.note) out.note = x.note.slice(0, 300);
+    if (x.dir === 'owed' && x.card && x.card.name) {
+      out.card = { name: x.card.name.slice(0, 60) };
+      if (x.card.cutDay) out.card.cutDay = x.card.cutDay;
+      if (x.card.dueDay) out.card.dueDay = x.card.dueDay;
+      if (x.card.billId) out.card.billId = x.card.billId;
+    }
     return out;
   };
   $('#iSave').addEventListener('click', () => {
@@ -299,6 +408,13 @@ function iouForm(o, preset = {}, opts = {}) {
     // Keep any edits made above before stepping into the repayment.
     saveIou(clean(x));
     iouRepaySheet(clean(x), opts);
+  });
+  if ($('#iShare')) $('#iShare').addEventListener('click', () => {
+    const x = read();
+    if (!check(x)) return;
+    saveIou(clean(x));
+    render();
+    iouShareSheet(x.person, { back: () => iouForm((money.ious || []).find((y) => y.id === x.id) || clean(x), {}, opts) });
   });
   $('#iDel').addEventListener('click', () => {
     confirmDelete('ลบรายการติดเงินนี้?', `${iouLine(d)} ${baht(d.amount)}`, () => {
@@ -370,5 +486,145 @@ function iouRepaySheet(o, opts = {}) {
         saveIou({ ...cur, repaid: (cur.repaid || []).map((r) => (r.id === pay.id ? { ...r, txnId: t.id } : r)) });
       },
     });
+  });
+}
+
+
+/* ---------- Share link (ลิงก์ให้คนที่ติดเงิน) ----------
+   One link per person: centel.app/iou/<slug>-<token>. They see only what they owe me, which
+   card it went on, when that card is cut and when to pay back; plus my nickname and, if I add
+   one, a PromptPay QR. Never my wallets, other people, or what I owe them. */
+
+const IOU_LINK_SVG = '<svg class="svg-i sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1.2 1.2M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2"/></svg>';
+let iouShares = null; // [{ id, person, slug, token, path, promptpay, views, viewedAt }] once loaded
+const iouKey = (s) => String(s || '').trim().toLowerCase();
+const iouShareFor = (person) => (iouShares || []).find((x) => iouKey(x.person) === iouKey(person)) || null;
+const iouShareUrl = (sh) => `${location.origin}${sh.path}`;
+async function iouLoadShares() {
+  try { iouShares = (await api('GET', '/iou-shares')).shares || []; } catch (e) { iouShares = iouShares || []; }
+  return iouShares;
+}
+// What the page will show them, worked out here the same way as the server does.
+function iouShareSummary(person) {
+  const items = (money.ious || []).filter((o) => o.dir === 'owed' && iouOpen(o) && iouKey(o.person) === iouKey(person))
+    .sort((a, b) => (iouPayBy(a) || '9999').localeCompare(iouPayBy(b) || '9999') || a.date.localeCompare(b.date));
+  const total = Math.round(items.reduce((s, o) => s + iouLeft(o), 0) * 100) / 100;
+  const next = items.map(iouPayBy).filter(Boolean).sort()[0] || '';
+  return { items, total, next };
+}
+const iouSlug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9_]+/g, '').slice(0, 24);
+
+async function iouShareSheet(person, opts = {}) {
+  const back = () => (opts.back ? opts.back() : closeSheet());
+  const head = `<div class="sheet-head">
+      <button class="close-x" id="shBack" aria-label="กลับ"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <h2>ลิงก์ให้ <span translate="no">${esc(person)}</span></h2><span class="sheet-head-pad"></span></div>`;
+  if (!isCloud()) {
+    openSheet(`${head}<div class="card empty-card"><div class="e-ico">🔗</div><b>เข้าสู่ระบบก่อน</b>
+      <div class="muted small">ลิงก์ต้องอ่านข้อมูลจากบัญชีของคุณ จึงใช้ได้เมื่อเข้าสู่ระบบแล้ว</div></div>`);
+    $('#shBack').addEventListener('click', back);
+    return;
+  }
+  if (!iouShares) await iouLoadShares();
+  const sh = iouShareFor(person);
+  const sum = iouShareSummary(person);
+  const lastPp = (() => { try { return localStorage.getItem('iou.promptpay') || ''; } catch (e) { return ''; } })();
+  const preview = `
+    <div class="section-row"><span>สิ่งที่ <span translate="no">${esc(person)}</span> เห็น</span><b class="iou-net owed">${baht(sum.total)}</b></div>
+    <div class="card list-card iou-share-preview">
+      ${sum.items.length ? sum.items.map(iouRow).join('') : '<div class="muted pad">ไม่มียอดค้าง หน้านี้จะขึ้นว่าจ่ายครบแล้ว</div>'}
+    </div>
+    <p class="hint">🔒 เขาเห็นเฉพาะรายการที่เขาติดคุณ (ค่าอะไร ยอดค้าง วันที่ บัตรที่ใช้ วันตัดรอบ และวันที่ควรคืน) กับชื่อเล่นของคุณ ไม่เห็นกระเป๋าเงิน รายการอื่น หรือคนอื่น</p>`;
+  const fields = (s) => `
+    <div class="form tx-rows">
+      <div class="tr"><div class="tr-ico">${IOU_LINK_SVG}</div>
+        <div class="tr-body"><label for="shSlug" class="iou-slug-pre">centel.app/iou/</label><input id="shSlug" value="${esc(s ? s.slug : iouSlug(person))}" placeholder="ชื่อในลิงก์ (a-z)" autocapitalize="off" autocomplete="off" spellcheck="false" translate="no"></div></div>
+      <div class="tr"><div class="tr-ico">${svgIcon('bank')}</div>
+        <div class="tr-body"><input id="shPp" inputmode="numeric" value="${esc(s ? s.promptpay : lastPp)}" placeholder="พร้อมเพย์ (ไม่ใส่ก็ได้)" aria-label="พร้อมเพย์"></div></div>
+    </div>
+    <p class="hint">ชื่อในลิงก์ใช้ได้เฉพาะ a-z และตัวเลข ใส่ไว้ให้จำง่ายเท่านั้น ส่วนที่เปิดหน้าได้คือรหัสลับต่อท้าย · ใส่พร้อมเพย์ (เบอร์มือถือหรือเลขบัตรประชาชน) เพื่อให้หน้าแสดง QR พร้อมยอด</p>`;
+  const readFields = () => {
+    const pp = $('#shPp').value.replace(/\D/g, '');
+    if (pp && ![10, 13, 15].includes(pp.length)) { toast('พร้อมเพย์ต้องเป็นเบอร์ 10 หลัก หรือเลข 13 หลัก'); $('#shPp').focus(); return null; }
+    try { localStorage.setItem('iou.promptpay', pp); } catch (e) { /* private mode */ }
+    return { person, slug: iouSlug($('#shSlug').value), promptpay: pp };
+  };
+  const save = async (body, msg) => {
+    try {
+      const r = await api('POST', '/iou-shares', body);
+      iouShares = [...(iouShares || []).filter((x) => x.id !== r.share.id), r.share];
+      if (msg) toast(msg);
+      iouShareSheet(person, opts);
+      return r.share;
+    } catch (e) { toast(cloudErr(e)); return null; }
+  };
+
+  if (!sh) {
+    openSheet(`${head}
+      <div class="iou-share-intro"><div class="e-ico">🔗</div>
+        <b>ส่งลิงก์ให้ <span translate="no">${esc(person)}</span> ดูยอดที่ค้าง</b>
+        <div class="muted small">เปิดดูได้โดยไม่ต้องสมัครหรือเข้าสู่ระบบ ยอดอัปเดตตามที่คุณจดในแอป บอกว่าแต่ละยอดอยู่บัตรใบไหน ตัดรอบวันไหน และควรคืนภายในวันไหน</div></div>
+      ${fields(null)}
+      <button class="btn" id="shOn">สร้างลิงก์</button>
+      ${preview}`);
+    $('#shBack').addEventListener('click', back);
+    $('#shOn').addEventListener('click', async (e) => {
+      const body = readFields();
+      if (!body) return;
+      e.target.disabled = true;
+      if (!(await save(body, 'สร้างลิงก์แล้ว'))) e.target.disabled = false;
+    });
+    return;
+  }
+
+  const url = iouShareUrl(sh);
+  const when = (ts) => { const d = new Date(ts); return `${thDate(dateStr(d))} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  openSheet(`${head}
+    <div class="card iou-link-card">
+      <div class="iou-link-url" translate="no">${esc(url.replace(/^https?:\/\//, ''))}</div>
+      <div class="muted small">${sh.views ? `เปิดดูแล้ว ${sh.views} ครั้ง · ล่าสุด ${when(sh.viewedAt)}` : 'ยังไม่มีใครเปิดลิงก์นี้'}</div>
+      <div class="iou-link-btns">
+        <button type="button" class="btn" id="shSend">ส่งลิงก์</button>
+        <button type="button" class="btn ghost" id="shCopy">คัดลอก</button>
+        <button type="button" class="btn ghost" id="shView">ดูหน้า</button>
+      </div>
+    </div>
+    ${preview}
+    <div class="section-row"><span>ตั้งค่าลิงก์</span></div>
+    ${fields(sh)}
+    <button class="btn ghost" id="shSave">บันทึกการตั้งค่า</button>
+    <button class="btn ghost" id="shNew">🔄 เปลี่ยนเป็นลิงก์ใหม่ (ลิงก์เดิมใช้ไม่ได้)</button>
+    <button class="btn danger" id="shOff">ปิดลิงก์</button>`);
+  $('#shBack').addEventListener('click', back);
+  $('.iou-share-preview').addEventListener('click', (e) => {
+    const row = e.target.closest('[data-iou]');
+    const o = row && (money.ious || []).find((x) => x.id === row.dataset.iou);
+    if (o) iouForm(o, {}, { back: () => iouShareSheet(person, opts) });
+  });
+  const message = () => `${person} ยอดค้าง ${baht(sum.total)}${sum.next ? ` · คืนภายใน ${thDate(sum.next)}` : ''}\nดูรายการ: ${url}`;
+  $('#shSend').addEventListener('click', async () => {
+    try {
+      if (navigator.share) await navigator.share({ text: message() });
+      else { await navigator.clipboard.writeText(message()); toast('คัดลอกข้อความพร้อมลิงก์แล้ว'); }
+    } catch (e) { /* cancelled */ }
+  });
+  $('#shCopy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(url); toast('คัดลอกลิงก์แล้ว'); } catch (e) { prompt('คัดลอกลิงก์', url); }
+  });
+  $('#shView').addEventListener('click', () => window.open(`${url}#preview`, '_blank', 'noopener'));
+  $('#shSave').addEventListener('click', () => { const b = readFields(); if (b) save(b, 'บันทึกแล้ว'); });
+  $('#shNew').addEventListener('click', async () => {
+    if (!(await glassConfirm({ title: 'เปลี่ยนเป็นลิงก์ใหม่?', text: 'ลิงก์เดิมที่ส่งไปแล้วจะเปิดไม่ได้ทันที ต้องส่งลิงก์ใหม่ให้อีกครั้ง', ok: 'เปลี่ยนลิงก์' }))) return;
+    const b = readFields();
+    if (b) save({ ...b, renew: true }, 'เปลี่ยนลิงก์แล้ว ส่งลิงก์ใหม่ให้อีกครั้ง');
+  });
+  $('#shOff').addEventListener('click', async () => {
+    if (!(await glassConfirm({ title: 'ปิดลิงก์?', text: `ลิงก์ที่ส่งให้ ${person} จะเปิดไม่ได้อีก รายการติดเงินยังอยู่ครบ`, ok: 'ปิดลิงก์' }))) return;
+    try {
+      await api('DELETE', `/iou-shares/${sh.id}`);
+      iouShares = (iouShares || []).filter((x) => x.id !== sh.id);
+      toast('ปิดลิงก์แล้ว');
+      iouShareSheet(person, opts);
+    } catch (e) { toast(cloudErr(e)); }
   });
 }

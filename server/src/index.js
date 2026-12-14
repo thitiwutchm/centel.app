@@ -13,6 +13,7 @@ import { centelLinkRouter } from './acc/centel.js';
 import locationRoutes, { pingRouter as locationPing } from './location.js';
 import balanceRoutes from './balance.js';
 import investRoutes from './invest.js';
+import { publicIouRouter, iouShareRouter } from './iouShare.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -47,6 +48,9 @@ app.use('/api/location', loadUser, csrfGuard, locationRoutes);
 app.use('/api/balance', loadUser, csrfGuard, balanceRoutes);
 // Investment portfolio (invest.centel.app): trades, and SET / US stock prices.
 app.use('/api/invest', loadUser, csrfGuard, investRoutes);
+// ติดเงิน: the page a person who owes me opens without signing in, and my links to it.
+app.use('/api/iou-public', publicIouRouter);
+app.use('/api/iou-shares', loadUser, csrfGuard, iouShareRouter);
 app.use('/api', loadUser, csrfGuard, routes);
 app.use('/api', (_req, res) => res.status(404).json({ error: 'not_found' }));
 
