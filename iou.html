@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>ยอดค้างจ่าย</title>
+  <meta name="theme-color" content="#f6f4f1" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111214" media="(prefers-color-scheme: dark)">
+  <link rel="icon" type="image/png" href="/icons/centel-192.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anuphan:wght@400;500;600;700&display=swap">
+  <!--
+    ติดเงิน share page: centel.app/iou/<slug>-<token>. Someone who owes the owner money opens it
+    without signing in and sees only what they still owe, which card each amount went on, when
+    that card's statement is cut and when to pay back by (GET /api/iou-public/<token>,
+    server/src/iouShare.js). Optional PromptPay QR for the total or one round.
+  -->
+  <style>
+    :root {
+      --bg: #f6f4f1; --card: #fff; --ink: #17181b; --muted: #6f7278; --line: rgba(0,0,0,.08);
+      --accent: #ff6a13; --accent-soft: rgba(255,106,19,.10); --bad: #e5484d; --bad-soft: rgba(229,72,77,.10);
+      --ok: #1f9d55; --ok-soft: rgba(31,157,85,.10); --warn: #c77700; --warn-soft: rgba(230,150,0,.12);
+      color-scheme: light dark;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #111214; --card: #1b1c1f; --ink: #f2f3f5; --muted: #9a9ca3; --line: rgba(255,255,255,.08);
+        --accent-soft: rgba(255,106,19,.16); --bad-soft: rgba(229,72,77,.16); --ok-soft: rgba(31,157,85,.16); --warn: #f0a530; --warn-soft: rgba(240,165,48,.14); }
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--bg); color: var(--ink); }
+    body { font-family: Anuphan, -apple-system, "Sukhumvit Set", "Noto Sans Thai", system-ui, sans-serif; font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+    .wrap { max-width: 520px; margin: 0 auto; padding: max(20px, env(safe-area-inset-top)) 16px calc(40px + env(safe-area-inset-bottom)); }
+    .brand { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; margin-bottom: 18px; }
+    .brand img { width: 22px; height: 22px; border-radius: 6px; }
+    .hero { background: var(--card); border-radius: 22px; padding: 22px 20px 18px; box-shadow: 0 1px 0 var(--line), 0 8px 30px rgba(0,0,0,.04); }
+    .hi { font-size: 15px; color: var(--muted); }
+    .hi b { color: var(--ink); font-weight: 600; }
+    .total { font-size: 40px; font-weight: 700; letter-spacing: -.5px; margin: 6px 0 2px; }
+    .total small { font-size: 20px; font-weight: 600; margin-left: 2px; }
+    .lead { font-size: 14.5px; color: var(--muted); }
+    .when { display: inline-flex; align-items: center; gap: 6px; margin-top: 14px; padding: 8px 12px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-weight: 600; font-size: 14.5px; }
+    .when.late { background: var(--bad-soft); color: var(--bad); }
+    .when.clear { background: var(--ok-soft); color: var(--ok); }
+    h3 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 26px 4px 10px; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+    h3 b { color: var(--ink); font-size: 15px; }
+    h3 .tag { font-size: 12.5px; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-weight: 600; white-space: nowrap; }
+    h3 .tag.late { background: var(--bad-soft); color: var(--bad); }
+    .card { background: var(--card); border-radius: 18px; overflow: hidden; box-shadow: 0 1px 0 var(--line); }
+    .row { padding: 14px 16px; display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; }
+    .row + .row { border-top: 1px solid var(--line); }
+    .row .n { font-weight: 600; font-size: 15.5px; overflow-wrap: anywhere; }
+    .row .a { font-weight: 700; font-size: 16px; text-align: right; }
+    .row .s { color: var(--muted); font-size: 13px; }
+    .row .p { color: var(--muted); font-size: 12.5px; text-align: right; }
+    .cardline { grid-column: 1 / -1; margin-top: 8px; display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 12px; background: var(--bg); font-size: 13px; line-height: 1.5; }
+    .cardline .ci { font-size: 18px; line-height: 1.2; }
+    .cardline b { font-weight: 600; }
+    .qr { margin-top: 26px; background: var(--card); border-radius: 22px; padding: 18px; text-align: center; box-shadow: 0 1px 0 var(--line); }
+    .qr h4 { margin: 0 0 4px; font-size: 16px; }
+    .qr .s { color: var(--muted); font-size: 13px; }
+    .qr .chips { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; margin: 12px 0; }
+    .chip { border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 999px; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+    .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .qrbox { display: inline-block; background: #fff; border-radius: 16px; padding: 12px; margin-top: 4px; }
+    .qrbox img.code { display: block; width: 210px; height: 210px; image-rendering: pixelated; }
+    .qrbox .pp { height: 22px; display: block; margin: 0 auto 6px; }
+    .qramt { font-size: 22px; font-weight: 700; margin-top: 10px; }
+    .ppid { color: var(--muted); font-size: 13px; margin-top: 2px; }
+    .ppid button { font: inherit; font-size: 12.5px; color: var(--accent); background: none; border: 0; cursor: pointer; padding: 0 4px; }
+    details { margin-top: 22px; }
+    summary { color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer; padding: 4px; list-style: none; }
+    summary::-webkit-details-marker { display: none; }
+    summary::before { content: '▸ '; }
+    details[open] summary::before { content: '▾ '; }
+    details .card { margin-top: 8px; }
+    .done .a { color: var(--ok); font-size: 14px; }
+    .empty { text-align: center; padding: 40px 20px; }
+    .empty .e { font-size: 44px; }
+    .foot { margin-top: 28px; text-align: center; color: var(--muted); font-size: 12px; line-height: 1.6; }
+    .foot a { color: inherit; }
+    .preview { position: sticky; top: 0; z-index: 3; margin: -4px 0 14px; padding: 8px 12px; border-radius: 12px; background: var(--warn-soft); color: var(--warn); font-size: 13px; text-align: center; }
+    .skel { height: 160px; border-radius: 22px; background: var(--card); opacity: .6; }
+  </style>
+</head>
+<body>
+  <main class="wrap" id="app"><div class="brand"><img src="/icons/centel-192.png" alt="">Centel</div><div class="skel"></div></main>
+  <script src="/account/vendor/qrcode.min.js" defer></script>
+  <script>
+  (function () {
+    'use strict';
+    var MONTHS = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+    var $app = document.getElementById('app');
+    var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+    var baht = function (n) { return Number(n).toLocaleString('th-TH', { minimumFractionDigits: Number(n) % 1 ? 2 : 0, maximumFractionDigits: 2 }); };
+    var parse = function (s) { var p = s.split('-').map(Number); return new Date(p[0], p[1] - 1, p[2]); };
+    var today;
+    var thDate = function (s) {
+      var d = parse(s), t = parse(today);
+      return d.getDate() + ' ' + MONTHS[d.getMonth()] + (d.getFullYear() !== t.getFullYear() ? ' ' + String(d.getFullYear() + 543).slice(2) : '');
+    };
+    var daysTo = function (s) { return Math.round((parse(s) - parse(today)) / 864e5); };
+    var inDays = function (s) {
+      var n = daysTo(s);
+      if (n === 0) return 'วันนี้';
+      if (n === 1) return 'พรุ่งนี้';
+      if (n > 1) return 'อีก ' + n + ' วัน';
+      return 'เลยมา ' + (-n) + ' วัน';
+    };
+
+    var seg = decodeURIComponent(location.pathname.replace(/\/+$/, '').split('/').pop() || '');
+    var token = seg.split('-').pop();
+    var preview = location.hash === '#preview';
+
+    function crc16(str) {
+      var crc = 0xFFFF;
+      for (var i = 0; i < str.length; i++) {
+        crc ^= str.charCodeAt(i) << 8;
+        for (var j = 0; j < 8; j++) crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xFFFF : (crc << 1) & 0xFFFF;
+      }
+      return crc.toString(16).toUpperCase().padStart(4, '0');
+    }
+    var tlv = function (id, v) { return id + String(v.length).padStart(2, '0') + v; };
+    function promptPayPayload(id, amount) {
+      var d = String(id || '').replace(/\D/g, '');
+      var target = d.length === 15 ? tlv('03', d) : d.length === 13 ? tlv('02', d) : tlv('01', ('0000000000000' + '66' + d.replace(/^0/, '')).slice(-13));
+      var amt = Number(amount) > 0 ? tlv('54', (Math.round(Number(amount) * 100) / 100).toFixed(2)) : '';
+      var body = tlv('00', '01') + tlv('01', amt ? '12' : '11') + tlv('29', tlv('00', 'A000000677010111') + target) + tlv('58', 'TH') + tlv('53', '764') + amt + '6304';
+      return body + crc16(body);
+    }
+    function qrImg(text) {
+      if (!window.qrcode) return '';
+      var q = window.qrcode(0, 'M'); q.addData(text); q.make();
+      var n = q.getModuleCount(), path = '';
+      for (var r = 0; r < n; r++) for (var c = 0; c < n; c++) if (q.isDark(r, c)) path += 'M' + (c + 2) + ' ' + (r + 2) + 'h1v1h-1z';
+      var w = n + 4;
+      var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + w + ' ' + w + '" shape-rendering="crispEdges"><rect width="' + w + '" height="' + w + '" fill="#fff"/><path d="' + path + '" fill="#000"/></svg>';
+      return '<img class="code" alt="PromptPay QR" src="data:image/svg+xml;base64,' + btoa(svg) + '">';
+    }
+    var ppFmt = function (d) { return d.length === 10 ? d.slice(0, 3) + '-' + d.slice(3, 6) + '-' + d.slice(6) : d; };
+
+    function fail(title, text) {
+      document.title = title;
+      $app.innerHTML = '<div class="brand"><img src="/icons/centel-192.png" alt="">Centel</div><div class="hero empty"><div class="e">🔒</div><h2>' + esc(title) + '</h2><p class="lead">' + esc(text) + '</p></div>';
+    }
+
+    function itemRow(x) {
+      var sub = (x.kind === 'loan' ? 'ยืมเมื่อ ' : 'จ่ายแทนเมื่อ ') + thDate(x.date);
+      var card = '';
+      if (x.card) {
+        var bits = [];
+        if (x.cut) bits.push('ตัดรอบ <b>' + thDate(x.cut) + '</b>');
+        if (x.cardDue) bits.push('บัตรครบกำหนดชำระ <b>' + thDate(x.cardDue) + '</b>');
+        card = '<div class="cardline"><span class="ci">💳</span><div>จ่ายด้วย <b>' + esc(x.card.name) + '</b>' + (bits.length ? '<br>' + bits.join(' · ') : '') + '</div></div>';
+      }
+      return '<div class="row"><div class="n">' + esc(x.note) + '</div><div class="a">฿' + baht(x.left) + '</div>'
+        + '<div class="s">' + sub + '</div><div class="p">' + (x.paid > 0 ? 'จ่ายแล้ว ฿' + baht(x.paid) + ' จาก ฿' + baht(x.amount) : '') + '</div>' + card + '</div>';
+    }
+
+    function render(d) {
+      today = d.today;
+      document.title = 'ยอดค้างจ่ายให้ ' + d.owner.name;
+      // Items grouped by when to pay them back, soonest first.
+      var groups = [];
+      d.items.forEach(function (x) {
+        var k = x.payBy || '';
+        var g = groups[groups.length - 1];
+        if (!g || g.key !== k) { g = { key: k, items: [], sum: 0 }; groups.push(g); }
+        g.items.push(x); g.sum = Math.round((g.sum + x.left) * 100) / 100;
+      });
+      var whenPill = '';
+      if (!d.items.length) whenPill = '<div class="when clear">✓ ไม่มียอดค้างแล้ว ขอบคุณ</div>';
+      else if (d.nextPayBy) {
+        var late = daysTo(d.nextPayBy) < 0;
+        whenPill = '<div class="when' + (late ? ' late' : '') + '">⏰ ' + (late ? 'เลยกำหนด ' : 'จ่ายรอบถัดไปภายใน ') + thDate(d.nextPayBy) + ' · ' + inDays(d.nextPayBy) + '</div>';
+      }
+      var html = (preview ? '<div class="preview">ตัวอย่างหน้าที่ ' + esc(d.person) + ' เห็น · เปิดดูจากแอปไม่นับเป็นการเปิดดู</div>' : '')
+        + '<div class="brand"><img src="/icons/centel-192.png" alt="">Centel · ติดเงิน</div>'
+        + '<section class="hero"><div class="hi">ถึง <b>' + esc(d.person) + '</b> · ยอดที่ค้าง <b>' + esc(d.owner.name) + '</b></div>'
+        + '<div class="total">฿' + baht(d.total) + '</div>'
+        + '<div class="lead">' + (d.items.length ? d.items.length + ' รายการ' : 'ทุกรายการจ่ายครบแล้ว') + '</div>' + whenPill + '</section>';
+      groups.forEach(function (g) {
+        var label = g.key ? 'จ่ายภายใน <b>' + thDate(g.key) + '</b>' : '<b>ไม่ได้กำหนดวัน</b>';
+        var tag = g.key ? '<span class="tag' + (daysTo(g.key) < 0 ? ' late' : '') + '">' + inDays(g.key) + '</span>' : '';
+        html += '<h3><span>' + label + ' · ฿' + baht(g.sum) + '</span>' + tag + '</h3><div class="card">' + g.items.map(itemRow).join('') + '</div>';
+      });
+      if (d.promptpay && d.total > 0) {
+        html += '<section class="qr" id="qr"><h4>โอนคืนด้วยพร้อมเพย์</h4><div class="s">สแกนด้วยแอปธนาคาร ยอดจะใส่ให้อัตโนมัติ</div>'
+          + (groups.length > 1 ? '<div class="chips">' + '<button class="chip on" data-amt="' + d.total + '">ทั้งหมด ฿' + baht(d.total) + '</button>'
+            + groups.filter(function (g) { return g.key; }).map(function (g) { return '<button class="chip" data-amt="' + g.sum + '">รอบ ' + thDate(g.key) + ' ฿' + baht(g.sum) + '</button>'; }).join('') + '</div>' : '')
+          + '<div class="qrbox"><img class="pp" src="/account/img/promptpay.png" alt="PromptPay"><div id="qrcode"></div></div>'
+          + '<div class="qramt" id="qramt"></div><div class="ppid">พร้อมเพย์ ' + esc(ppFmt(d.promptpay)) + '<button type="button" id="ppcopy">คัดลอก</button></div></section>';
+      }
+      if (d.done.length) {
+        html += '<details><summary>จ่ายครบแล้ว (' + d.done.length + ')</summary><div class="card done">' + d.done.map(function (x) {
+          return '<div class="row"><div class="n">' + esc(x.note) + '</div><div class="a">✓ ฿' + baht(x.amount) + '</div><div class="s">จ่ายครบเมื่อ ' + thDate(x.paidOn) + '</div><div></div></div>';
+        }).join('') + '</div></details>';
+      }
+      html += '<div class="foot">ข้อมูลจาก ' + esc(d.owner.name) + ' อัปเดตทุกครั้งที่เปิดหน้านี้<br>หน้านี้แสดงเฉพาะรายการของคุณ · <a href="/" rel="noopener">Centel</a></div>';
+      $app.innerHTML = html;
+
+      var qr = document.getElementById('qr');
+      if (qr) {
+        var draw = function (amt) {
+          document.getElementById('qrcode').innerHTML = qrImg(promptPayPayload(d.promptpay, amt));
+          document.getElementById('qramt').textContent = '฿' + baht(amt);
+        };
+        var start = function () { draw(d.total); };
+        if (window.qrcode) start(); else window.addEventListener('load', start);
+        qr.addEventListener('click', function (e) {
+          var b = e.target.closest('[data-amt]');
+          if (b) {
+            qr.querySelectorAll('.chip').forEach(function (c) { c.classList.toggle('on', c === b); });
+            draw(Number(b.dataset.amt));
+          }
+          if (e.target.id === 'ppcopy') {
+            navigator.clipboard && navigator.clipboard.writeText(d.promptpay).then(function () { e.target.textContent = 'คัดลอกแล้ว'; });
+          }
+        });
+      }
+    }
+
+    if (!/^[a-zA-Z0-9]{13}$/.test(token)) { fail('ไม่พบลิงก์นี้', 'ลิงก์อาจพิมพ์ไม่ครบ ลองเปิดจากข้อความที่ได้รับอีกครั้ง'); return; }
+    fetch('/api/iou-public/' + token + (preview ? '?preview=1' : ''), { credentials: 'omit', cache: 'no-store' })
+      .then(function (r) {
+        if (r.status === 404) throw Object.assign(new Error('gone'), { gone: true });
+        if (!r.ok) throw new Error('http');
+        return r.json();
+      })
+      .then(render)
+      .catch(function (e) {
+        if (e.gone) fail('ลิงก์นี้ใช้ไม่ได้แล้ว', 'เจ้าของอาจปิดลิงก์หรือเปลี่ยนลิงก์ใหม่ ขอลิงก์ล่าสุดจากเจ้าของได้เลย');
+        else fail('เปิดไม่สำเร็จ', 'ลองใหม่อีกครั้งในอีกสักครู่');
+      });
+  })();
+  </script>
+</body>
+</html>
