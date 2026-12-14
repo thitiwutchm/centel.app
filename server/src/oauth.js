@@ -18,6 +18,11 @@ import { googleClientId } from './google.js';
    PUBLIC_URL is the address people and apps use (https://centel.app); web's Caddy sends
    /mcp, /.well-known/oauth-* and /api/* here.
 
+   Other sites can also use it as "Sign in with Centel" (e.g. UHOME at realestate.centel.app):
+   they ask for scope=profile only, the person approves once on a page that says the site
+   sees just their name and email, and the site reads them from /api/oauth/userinfo.
+   A profile token cannot call /mcp, and an AI app's token cannot read /userinfo.
+
    Two servers share this sign-in, told apart by the address the AI app uses (its realm):
    centel.app/mcp is Centel (mcp.js) and account.centel.app/mcp is the accounting app
    (acc/mcp.js, ACC_PUBLIC_URL). Each is its own issuer: an app registered with one cannot
@@ -41,6 +46,14 @@ const SCOPE = SCOPES.join(' ');
 // and products and void documents (within their role in each business, with confirmation).
 export const ACC_SCOPES = ['acc.read', 'acc.write'];
 const scopesOf = (realm) => (realm === 'acc' ? ACC_SCOPES : SCOPES);
+// "Sign in with Centel": who the person is (name, email), nothing else.
+export const PROFILE_SCOPE = 'profile';
+const IDENTITY = new Set(['profile', 'openid', 'email']);
+// True when a request asks only for identity (scope=profile, or "openid email profile").
+export const wantsProfileOnly = (scope) => {
+  const parts = String(scope || '').split(/\s+/).filter(Boolean);
+  return parts.length > 0 && parts.every((s) => IDENTITY.has(s));
+};
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const rand = (n = 32) => crypto.randomBytes(n).toString('base64url');
@@ -81,6 +94,7 @@ function serverMeta(realm) {
     token_endpoint: `${b}/api/oauth/token`,
     registration_endpoint: `${b}/api/oauth/register`,
     revocation_endpoint: `${b}/api/oauth/revoke`,
+    userinfo_endpoint: `${b}/api/oauth/userinfo`,
     scopes_supported: scopesOf(realm),
     response_types_supported: ['code'],
     response_modes_supported: ['query'],
@@ -176,7 +190,7 @@ async function checkAuthorize(q, realm) {
   if (!/^[A-Za-z0-9_-]{43,128}$/.test(challenge) || field(q.code_challenge_method) !== 'S256') {
     return { ...base, redirectError: 'invalid_request', description: 'PKCE S256 code_challenge required' };
   }
-  return { ...base, challenge };
+  return { ...base, challenge, profileOnly: wantsProfileOnly(field(q.scope, 200)) };
 }
 
 // Ties the consent form to this browser's session: a page on another site can neither
@@ -250,6 +264,31 @@ ${Object.entries(hidden).map(([k, v]) => `<input type="hidden" name="${k}" value
 <small>ยกเลิกได้ทุกเมื่อที่ เชื่อมต่อระบบ › Claude / ChatGPT ใน account.centel.app<br>ส่งกลับไปที่ ${esc(hostOf(c.redirectUri))}</small>`, 200, logoOf('acc'));
 }
 
+// "Sign in with Centel" consent: the site sees the name and email, nothing else.
+function profileConsent(res, req, c, hidden, realm) {
+  const app = realm === 'acc' ? 'Centel Account' : 'Centel';
+  page(res, `เข้าสู่ระบบ ${c.client.name}`, `
+<h1>เข้าสู่ระบบ ${esc(c.client.name)} ด้วยบัญชี ${app}?</h1>
+<p class="who">${esc(req.user.display_name)} · ${esc(req.user.email)}</p>
+<ul>
+<li>${esc(c.client.name)} จะเห็น<b>ชื่อและอีเมล</b>ของคุณเท่านั้น</li>
+<li>ไม่เห็นรายรับรายจ่าย โน้ต บิล หรือข้อมูลอื่นใน ${app} และแก้ไขอะไรไม่ได้</li>
+</ul>
+<form method="post" action="/api/oauth/authorize">
+${Object.entries(hidden).map(([k, v]) => `<input type="hidden" name="${k}" value="${esc(v)}">`).join('')}
+<div class="row"><button class="no" name="decision" value="deny">ไม่อนุญาต</button><button class="ok" name="decision" value="allow">เข้าสู่ระบบ</button></div>
+</form>
+<small>ครั้งต่อไปจะเข้าได้ทันทีโดยไม่ต้องกดอีก · ยกเลิกได้ที่ บัญชี › เชื่อมกับ AI ในแอป ${app}<br>ส่งกลับไปที่ ${esc(hostOf(c.redirectUri))}</small>`, 200, logoOf(realm));
+}
+
+async function newCode(grantId, c) {
+  const code = rand(32);
+  await pool.query(
+    'insert into oauth_codes (code_hash, grant_id, redirect_uri, code_challenge, expires_at) values ($1, $2, $3, $4, $5)',
+    [sha(code), grantId, c.redirectUri, c.challenge, new Date(Date.now() + CODE_SEC * 1000)]);
+  return code;
+}
+
 oauthRouter.get('/authorize', loadUser, wrap(async (req, res) => {
   const realm = realmOf(req);
   const c = await checkAuthorize(req.query, realm);
@@ -258,6 +297,14 @@ oauthRouter.get('/authorize', loadUser, wrap(async (req, res) => {
   if (!req.user) return signInPage(res, c.client.name, realm);
   const hidden = { client_id: c.client.id, redirect_uri: c.redirectUri, state: c.state, code_challenge: c.challenge,
     code_challenge_method: 'S256', response_type: 'code', csrf: consentToken(req) };
+  if (c.profileOnly) {
+    // Approved this site before (and not removed since): straight back, signed in.
+    const prior = (await pool.query(
+      'select id from oauth_grants where user_id = $1 and client_id = $2 and revoked_at is null and scope = $3',
+      [req.user.id, c.client.id, PROFILE_SCOPE])).rows[0];
+    if (prior) return redirectWith(res, c.redirectUri, { code: await newCode(prior.id, c), state: c.state, iss: baseOf(realm) });
+    return profileConsent(res, req, c, { ...hidden, scope: PROFILE_SCOPE }, realm);
+  }
   if (realm === 'acc') return accConsent(res, req, c, hidden);
   page(res, `อนุญาต ${c.client.name}`, `
 <h1>อนุญาตให้ ${esc(c.client.name)} ใช้ Centel?</h1>
@@ -292,17 +339,14 @@ oauthRouter.post('/authorize', loadUser, wrap(async (req, res) => {
   if (field(req.body.decision) !== 'allow') {
     return redirectWith(res, c.redirectUri, { error: 'access_denied', state: c.state, iss });
   }
-  const scope = realm === 'acc' ? (field(req.body.write) === '1' ? ACC_SCOPES.join(' ') : 'acc.read') : SCOPE;
+  const scope = c.profileOnly ? PROFILE_SCOPE
+    : realm === 'acc' ? (field(req.body.write) === '1' ? ACC_SCOPES.join(' ') : 'acc.read') : SCOPE;
   // Connecting the same app again keeps one entry in the Account list.
   // Approving again also brings an older grant up to today's consent page (its scope).
   const grant = (await pool.query(
     'update oauth_grants set scope = $3 where user_id = $1 and client_id = $2 and revoked_at is null returning id', [req.user.id, c.client.id, scope])).rows[0]
     || (await pool.query('insert into oauth_grants (user_id, client_id, scope) values ($1, $2, $3) returning id', [req.user.id, c.client.id, scope])).rows[0];
-  const code = rand(32);
-  await pool.query(
-    'insert into oauth_codes (code_hash, grant_id, redirect_uri, code_challenge, expires_at) values ($1, $2, $3, $4, $5)',
-    [sha(code), grant.id, c.redirectUri, c.challenge, new Date(Date.now() + CODE_SEC * 1000)]);
-  redirectWith(res, c.redirectUri, { code, state: c.state, iss });
+  redirectWith(res, c.redirectUri, { code: await newCode(grant.id, c), state: c.state, iss });
 }));
 
 /* ---------- Tokens ---------- */
@@ -380,14 +424,24 @@ oauthRouter.post('/revoke', wrap(async (req, res) => {
 
 // Sets req.mcpUser = { id, grantId, scopes } or answers 401 with where to find the auth server.
 // A token only works on the server (realm) its app registered with.
+async function accessToken(req, realm) {
+  const m = /^Bearer\s+([A-Za-z0-9_-]{20,200})$/i.exec(req.get('authorization') || '');
+  const row = m && (await pool.query(
+    `select g.id as grant_id, g.user_id, g.last_used_at, g.scope, c.name as client from oauth_tokens t
+     join oauth_grants g on g.id = t.grant_id join oauth_clients c on c.id = g.client_id
+     where t.token_hash = $1 and t.kind = 'access' and t.expires_at > now() and g.revoked_at is null and c.realm = $2`, [sha(m[1]), realm])).rows[0];
+  return { m, row };
+}
+
 export async function bearer(req, res, next) {
   try {
     const realm = realmOf(req);
-    const m = /^Bearer\s+([A-Za-z0-9_-]{20,200})$/i.exec(req.get('authorization') || '');
-    const row = m && (await pool.query(
-      `select g.id as grant_id, g.user_id, g.last_used_at, g.scope, c.name as client from oauth_tokens t
-       join oauth_grants g on g.id = t.grant_id join oauth_clients c on c.id = g.client_id
-       where t.token_hash = $1 and t.kind = 'access' and t.expires_at > now() and g.revoked_at is null and c.realm = $2`, [sha(m[1]), realm])).rows[0];
+    const { m, row } = await accessToken(req, realm);
+    // A "Sign in with Centel" token (scope=profile) only knows who the person is: no MCP.
+    if (row && !String(row.scope || '').split(' ').some((s) => scopesOf(realm).includes(s))) {
+      res.set('WWW-Authenticate', `Bearer realm="${realm}", error="insufficient_scope"`);
+      return res.status(403).json({ error: 'insufficient_scope' });
+    }
     if (!row) {
       res.set('WWW-Authenticate',
         `Bearer realm="${realm}", resource_metadata="${baseOf(realm)}/.well-known/oauth-protected-resource"${m ? ', error="invalid_token"' : ''}`);
@@ -402,3 +456,26 @@ export async function bearer(req, res, next) {
     next(e);
   }
 }
+
+/* ---------- "Sign in with Centel": who the person is ---------- */
+
+// OpenID-style userinfo for profile tokens. email_verified is true when the account is
+// linked to Google (which verifies emails); email/password sign-ups are not verified.
+oauthRouter.get('/userinfo', wrap(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const realm = realmOf(req);
+  const { m, row } = await accessToken(req, realm);
+  if (!row) {
+    res.set('WWW-Authenticate', `Bearer realm="${realm}"${m ? ', error="invalid_token"' : ''}`);
+    return res.status(401).json({ error: m ? 'invalid_token' : 'unauthenticated' });
+  }
+  if (!String(row.scope || '').split(' ').includes(PROFILE_SCOPE)) {
+    res.set('WWW-Authenticate', `Bearer realm="${realm}", error="insufficient_scope", scope="${PROFILE_SCOPE}"`);
+    return res.status(403).json({ error: 'insufficient_scope' });
+  }
+  const u = (await pool.query(
+    `select u.id, coalesce(u.email, p.email) as email, u.display_name, coalesce(u.google_sub, p.google_sub) as google_sub
+     from users u left join users p on p.id = u.parent_id where u.id = $1`, [row.user_id])).rows[0];
+  if (!u) return res.status(401).json({ error: 'invalid_token' });
+  res.json({ sub: u.id, email: u.email, email_verified: !!u.google_sub, name: u.display_name });
+}));
