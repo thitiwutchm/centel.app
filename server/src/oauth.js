@@ -206,7 +206,7 @@ font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans Thai",sans-
 .logo{width:56px;height:56px;border-radius:14px;display:block;margin:0 auto 12px}
 h1{font-size:20px;margin:0 0 6px;text-align:center}p{margin:6px 0;color:var(--muted);text-align:center}
 ul{margin:16px 0;padding-left:20px}li{margin:4px 0}.who{text-align:center;font-weight:600;color:var(--ink)}
-.row{display:flex;gap:10px;margin-top:20px}button,.btn{flex:1;border:0;border-radius:12px;padding:13px;font:inherit;font-weight:600;cursor:pointer}
+.row{display:flex;gap:10px;margin-top:20px}a.btn{display:block;text-align:center;text-decoration:none}button,.btn{flex:1;border:0;border-radius:12px;padding:13px;font:inherit;font-weight:600;cursor:pointer}
 .ok{background:var(--accent);color:#fff}.no{background:var(--line);color:var(--ink)}
 input{width:100%;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:inherit;margin-top:8px}
 .gbox{display:flex;justify-content:center;margin:16px 0 4px}.or{margin:14px 0 4px;font-size:13px}.err{color:#d9534f;text-align:center;min-height:1.5em}
@@ -225,20 +225,40 @@ function page(res, title, body, status = 200, logo = '/icons/centel-192.png') {
 <img class="logo" src="${esc(logo)}" alt="">${body}</main></body></html>`);
 }
 
-function signInPage(res, clientName, realm) {
+// prompt=login / select_account (OpenID Connect): the site asks to let the person pick the
+// account, e.g. after it refused the one they were signed in with.
+const wantsAccountChoice = (q) => /(^|\s)(login|select_account)(\s|$)/.test(field(q.prompt, 100));
+
+// This authorize URL without prompt: where the sign-in page goes once someone has signed in.
+function continueUrl(req) {
+  const u = new URL(req.originalUrl, 'http://local');
+  u.searchParams.delete('prompt');
+  return u.pathname + u.search;
+}
+const scriptJson = (v) => JSON.stringify(v).replace(/</g, '\\u003c');
+
+// current: the signed-in user when the site asked to choose the account (prompt=login).
+function signInPage(res, clientName, realm, { next, current } = {}) {
   const gid = googleClientId();
   const app = realm === 'acc' ? 'Centel Account' : 'Centel';
-  page(res, `เข้าสู่ระบบ ${app}`, `
+  const intro = current ? `
+<h1>เลือกบัญชี ${app}</h1>
+<p><b>${esc(clientName)}</b> ขอให้เลือกบัญชีที่จะใช้เข้าสู่ระบบ</p>
+<p class="who">ตอนนี้ใช้ ${esc(current.display_name)} · ${esc(current.email)}</p>
+<div class="row"><a class="btn ok" href="${esc(next)}">ใช้บัญชีนี้ต่อ</a></div>
+<p class="or">หรือเข้าสู่ระบบด้วยบัญชีอื่น</p>` : `
 <h1>เข้าสู่ระบบ ${app}</h1>
-<p><b>${esc(clientName)}</b> ขอเชื่อมกับบัญชี ${app} ของคุณ เข้าสู่ระบบก่อนนะครับ</p>
+<p><b>${esc(clientName)}</b> ขอเชื่อมกับบัญชี ${app} ของคุณ เข้าสู่ระบบก่อนนะครับ</p>`;
+  page(res, `เข้าสู่ระบบ ${app}`, `${intro}
 ${gid ? '<div class="gbox" id="g"></div><p class="or">หรือใช้อีเมล</p>' : ''}
 <form id="f"><input name="email" type="email" autocomplete="email" placeholder="อีเมล" required>
 <input name="password" type="password" autocomplete="current-password" placeholder="รหัสผ่าน" required>
-<div class="row"><button class="ok" type="submit">เข้าสู่ระบบ</button></div></form>
+<div class="row"><button class="${current ? 'no' : 'ok'}" type="submit">เข้าสู่ระบบ</button></div></form>
 <p class="err" id="e"></p>
 <script>
+const next=${scriptJson(next || null)};
 const post=(p,b)=>fetch('/api'+p,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-centel':'1'},body:JSON.stringify(b)});
-const done=async(r)=>{if(r.ok)location.reload();else document.getElementById('e').textContent=(await r.json().catch(()=>({}))).error==='bad_credentials'?'อีเมลหรือรหัสผ่านไม่ถูกต้อง':'เข้าสู่ระบบไม่สำเร็จ ลองอีกครั้ง';};
+const done=async(r)=>{if(r.ok)next?location.replace(next):location.reload();else document.getElementById('e').textContent=(await r.json().catch(()=>({}))).error==='bad_credentials'?'อีเมลหรือรหัสผ่านไม่ถูกต้อง':'เข้าสู่ระบบไม่สำเร็จ ลองอีกครั้ง';};
 document.getElementById('f').onsubmit=async(ev)=>{ev.preventDefault();const d=new FormData(ev.target);done(await post('/auth/login',{email:d.get('email'),password:d.get('password')}));};
 ${gid ? `window.onGsi=()=>{google.accounts.id.initialize({client_id:${JSON.stringify(gid)},callback:async(r)=>done(await post('/auth/google',{credential:r.credential})),ux_mode:'popup'});
 google.accounts.id.renderButton(document.getElementById('g'),{theme:'outline',size:'large',shape:'pill',text:'signin_with',locale:'th'});};` : ''}
@@ -294,7 +314,10 @@ oauthRouter.get('/authorize', loadUser, wrap(async (req, res) => {
   const c = await checkAuthorize(req.query, realm);
   if (c.error) return page(res, 'เชื่อมต่อไม่ได้', `<h1>เชื่อมต่อไม่ได้</h1><p>${esc(c.error)}</p>`, 400, logoOf(realm));
   if (c.redirectError) return redirectWith(res, c.redirectUri, { error: c.redirectError, error_description: c.description, state: c.state, iss: baseOf(realm) });
-  if (!req.user) return signInPage(res, c.client.name, realm);
+  if (!req.user) return signInPage(res, c.client.name, realm, { next: continueUrl(req) });
+  if (c.profileOnly && wantsAccountChoice(req.query)) {
+    return signInPage(res, c.client.name, realm, { next: continueUrl(req), current: req.user });
+  }
   const hidden = { client_id: c.client.id, redirect_uri: c.redirectUri, state: c.state, code_challenge: c.challenge,
     code_challenge_method: 'S256', response_type: 'code', csrf: consentToken(req) };
   if (c.profileOnly) {
