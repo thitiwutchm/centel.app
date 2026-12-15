@@ -136,3 +136,44 @@ test('signin: mixing profile with data scopes is not a profile-only sign-in', as
   assert.doesNotMatch(html, /name="scope" value="profile"/);
   assert.match(html, /อนุญาตให้ UHOME ที่ดิน ใช้ Centel/);
 });
+
+test('signin: prompt=login lets the person keep this account or sign in with another', async () => {
+  // A approved UHOME in the consent test above, so without prompt it goes straight back.
+  const p = pkce();
+  let res = await fetch(`${API}/api/oauth/authorize?${authorizeQuery(site, p, { scope: 'profile', prompt: 'login' })}`, { headers: { cookie: A.cookie() } });
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.match(html, /เลือกบัญชี Centel/);
+  assert.match(html, new RegExp(`s${run}@t\\.dev`));
+  const keep = /<a class="btn ok" href="([^"]+)">ใช้บัญชีนี้ต่อ/.exec(html)[1].replaceAll('&amp;', '&');
+  assert.ok(keep.startsWith('/api/oauth/authorize?') && !keep.includes('prompt='));
+  assert.match(html, /const next="\/api\/oauth\/authorize\?[^"]*"/);
+
+  // "Keep this account" goes back with a code, as before.
+  res = await fetch(API + keep, { headers: { cookie: A.cookie() }, redirect: 'manual' });
+  assert.equal(res.status, 302);
+  assert.ok(new URL(res.headers.get('location')).searchParams.get('code'));
+
+  // Signing in as someone else replaces the session; the same URL then asks B to consent.
+  const B = agent();
+  await B('POST', '/auth/register', { email: `b${run}@t.dev`, password: 'password-b', name: 'Bee', nickname: 'bee' });
+  const A2 = agent();
+  await A2('POST', '/auth/login', { email: `s${run}@t.dev`, password: 'password-s' });
+  const switched = await A2('POST', '/auth/login', { email: `b${run}@t.dev`, password: 'password-b' });
+  assert.equal(switched.status, 200);
+  res = await fetch(API + keep, { headers: { cookie: A2.cookie() } });
+  assert.match(await res.text(), new RegExp(`Bee · b${run}@t\\.dev`));
+});
+
+test('signin: signed out, the sign-in page continues without prompt; AI apps ignore prompt', async () => {
+  const p = pkce();
+  let res = await fetch(`${API}/api/oauth/authorize?${authorizeQuery(site, p, { scope: 'profile', prompt: 'select_account' })}`);
+  const html = await res.text();
+  assert.match(html, /เข้าสู่ระบบ Centel/);
+  assert.doesNotMatch(html, /เลือกบัญชี/);
+  const next = JSON.parse(/const next=("[^"]*")/.exec(html)[1]);
+  assert.ok(next.startsWith('/api/oauth/authorize?') && !next.includes('prompt'));
+
+  res = await fetch(`${API}/api/oauth/authorize?${authorizeQuery(site, p, { scope: 'profile centel.read', prompt: 'login' })}`, { headers: { cookie: A.cookie() } });
+  assert.match(await res.text(), /อนุญาตให้ UHOME ที่ดิน ใช้ Centel/);
+});
