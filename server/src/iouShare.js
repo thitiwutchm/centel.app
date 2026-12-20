@@ -28,6 +28,8 @@ export const personKey = (s) => String(s || '').trim().toLowerCase();
 export const cleanSlug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9_]+/g, '').slice(0, 24);
 // 10-digit phone, 13-digit citizen / tax id or 15-digit e-wallet id; anything else is dropped.
 export const cleanPromptPay = (s) => { const d = String(s || '').replace(/\D/g, ''); return [10, 13, 15].includes(d.length) ? d : null; };
+// Message to the person: up to 500 characters, blank lines squeezed, empty → none.
+export const cleanNote = (s) => String(s || '').replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim().slice(0, 500) || null;
 export const sharePath = (r) => `/iou/${r.slug ? `${r.slug}-` : ''}${r.token}`;
 
 /* ---------- Card dates ----------
@@ -91,6 +93,7 @@ export function publicView(owner, share, rows, today = new Date().toISOString().
     items,
     done: done.slice(0, 10),
     promptpay: share.promptpay || null,
+    note: share.note ? { text: share.note, at: share.note_at || null } : null,
     today,
   };
 }
@@ -119,7 +122,7 @@ publicIouRouter.get('/:token', rateLimit(120, 60 * 60000), wrap(async (req, res)
 /* ---------- Owner: /api/iou-shares ---------- */
 
 const shareOut = (r) => ({
-  id: r.id, person: r.person, slug: r.slug || '', token: r.token, path: sharePath(r), promptpay: r.promptpay || '',
+  id: r.id, person: r.person, slug: r.slug || '', token: r.token, path: sharePath(r), promptpay: r.promptpay || '', note: r.note || '', noteAt: r.note_at || undefined,
   views: r.views, viewedAt: r.viewed_at || undefined, createdAt: r.created_at,
 });
 
@@ -139,19 +142,22 @@ iouShareRouter.post('/', rateLimit(60, 60 * 60000), wrap(async (req, res) => {
   const slug = b.slug === undefined ? cleanSlug(person) : cleanSlug(b.slug);
   const pp = b.promptpay === undefined ? undefined : cleanPromptPay(b.promptpay);
   if (b.promptpay && pp === null) throw bad('bad_promptpay');
+  const note = b.note === undefined ? undefined : cleanNote(b.note);
   const row = await asUser(req.user.id, async (db) => {
     const cur = (await db.query('select * from iou_shares where person_key = $1', [personKey(person)])).rows[0];
     if (!cur) {
       return (await db.query(
-        'insert into iou_shares (person_key, person, slug, token, promptpay) values ($1, $2, $3, $4, $5) returning *',
-        [personKey(person), person, slug || null, newToken(), pp || null])).rows[0];
+        `insert into iou_shares (person_key, person, slug, token, promptpay, note, note_at)
+         values ($1, $2, $3, $4, $5, $6, case when $6::text is null then null else now() end) returning *`,
+        [personKey(person), person, slug || null, newToken(), pp || null, note || null])).rows[0];
     }
     return (await db.query(
       `update iou_shares set person = $2, slug = $3, promptpay = $4, token = $5, updated_at = now(),
-         views = case when $6 then 0 else views end, viewed_at = case when $6 then null else viewed_at end
+         views = case when $6 then 0 else views end, viewed_at = case when $6 then null else viewed_at end,
+         note = $7, note_at = case when $7::text is null then null when $7::text is distinct from note then now() else note_at end
        where id = $1 returning *`,
       [cur.id, person, (b.slug === undefined ? cur.slug : slug) || null, pp === undefined ? cur.promptpay : pp,
-        b.renew ? newToken() : cur.token, !!b.renew])).rows[0];
+        b.renew ? newToken() : cur.token, !!b.renew, note === undefined ? cur.note : note])).rows[0];
   });
   res.json({ ok: true, share: shareOut(row) });
 }));

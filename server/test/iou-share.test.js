@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { cardDates, publicView, cleanSlug, newToken } from '../src/iouShare.js';
+import { cardDates, publicView, cleanSlug, newToken, cleanNote } from '../src/iouShare.js';
 
 const API = process.env.API_URL || 'http://localhost:3999';
 const run = crypto.randomBytes(4).toString('hex');
@@ -58,6 +58,11 @@ test('public view: soonest pay-by first, paid-off items kept for 60 days', () =>
   assert.equal(v.items[1].cut, '2026-12-25');
   assert.equal(v.nextPayBy, '2026-12-20');
   assert.equal(v.done.length, 1);
+  assert.equal(v.note, null);
+  const w = publicView({ display_name: 'Book' }, { person: 'Nan', note: 'โอนก่อน 30 นะ', note_at: '2026-12-20T03:00:00Z' }, [], '2026-12-20');
+  assert.deepEqual(w.note, { text: 'โอนก่อน 30 นะ', at: '2026-12-20T03:00:00Z' });
+  assert.equal(cleanNote('  a\n\n\n\nb  '), 'a\n\nb');
+  assert.equal(cleanNote('   '), null);
 });
 
 test('share links: owner only, secret token, renew and turn off', async () => {
@@ -93,6 +98,16 @@ test('share links: owner only, secret token, renew and turn off', async () => {
   assert.equal(p.items[0].card.name, 'KTC');
   const body = JSON.stringify(p);
   for (const bad of ['secret-owe', 'secret-ball', '999', '777', `sa${run}`, 'Book Owner']) assert.ok(!body.includes(bad), bad);
+  assert.equal(p.note, null);
+  // A message to them, kept when other settings change, cleared when emptied.
+  const withNote = (await A.post('/iou-shares', { person: "P'Nan", note: 'รอบนี้ขอก่อน 30 นะ' })).share;
+  assert.equal(withNote.note, 'รอบนี้ขอก่อน 30 นะ');
+  assert.ok(withNote.noteAt);
+  assert.equal((await A.post('/iou-shares', { person: "P'Nan", slug: 'nan' })).share.note, 'รอบนี้ขอก่อน 30 นะ');
+  assert.equal((await pub(s.token, '?preview=1')).note.text, 'รอบนี้ขอก่อน 30 นะ');
+  const cleared = (await A.post('/iou-shares', { person: "P'Nan", note: '  ' })).share;
+  assert.equal(cleared.note, '');
+  assert.equal(cleared.noteAt, undefined);
   await pub(s.token, '?preview=1');
   assert.equal((await A.get('/iou-shares')).shares[0].views, 1);
 
