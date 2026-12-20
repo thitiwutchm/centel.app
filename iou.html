@@ -73,6 +73,8 @@
     .card { background: var(--card); border-radius: 18px; overflow: hidden; box-shadow: 0 1px 0 var(--line); }
     .cardhead { padding: 10px 16px; font-size: 13px; color: var(--muted); background: var(--line); }
     .cardhead b { color: var(--ink); font-weight: 600; white-space: nowrap; }
+    .cimg { width: 18px; height: 18px; border-radius: 4px; object-fit: cover; vertical-align: -4px; }
+    .cimg.big { width: 26px; height: 26px; border-radius: 6px; vertical-align: -8px; margin-right: 2px; }
     .row { padding: 12px 16px; display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; }
     .row + .row { border-top: 1px solid var(--line); }
     .row .n { font-weight: 500; font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -116,7 +118,7 @@
     var MONTHS = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
     var $app = document.getElementById('app');
     var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
-    var baht = function (n) { return Number(n).toLocaleString('th-TH', { minimumFractionDigits: Number(n) % 1 ? 2 : 0, maximumFractionDigits: 2 }); };
+    var baht = function (n) { return Number(n).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
     var parse = function (s) { var p = s.split('-').map(Number); return new Date(p[0], p[1] - 1, p[2]); };
     var today;
     var thDate = function (s) {
@@ -175,11 +177,15 @@
 
     // A card line said once for the month when every item went on the same card statement,
     // otherwise a short "💳 card · ตัดรอบ" on each item.
+    var cardIco = function (c, big) {
+      if (c.icon && /^data:image\/(png|jpeg|webp);base64,/.test(c.icon)) return '<img class="cimg' + (big ? ' big' : '') + '" src="' + esc(c.icon) + '" alt=""> ';
+      return (c.icon ? esc(c.icon) : '💳') + ' ';
+    };
     function cardText(x, full) {
       var bits = [];
       if (x.cut) bits.push('ตัดรอบ ' + (full ? '<b>' + thDate(x.cut) + '</b>' : thDate(x.cut)));
       if (full && x.cardDue) bits.push('ครบกำหนดบัตร <b>' + thDate(x.cardDue) + '</b>');
-      return '💳 ' + (full ? '<b>' + esc(x.card.name) + '</b>' : esc(shortCard(x.card.name))) + (bits.length ? ' · ' + bits.join(' · ') : '');
+      return cardIco(x.card, full) + (full ? '<b>' + esc(x.card.name) + '</b>' : esc(shortCard(x.card.name))) + (bits.length ? ' · ' + bits.join(' · ') : '');
     }
     function itemRow(x, g) {
       var sub = [(x.kind === 'loan' ? 'ยืม ' : 'จ่ายแทน ') + thDate(x.date)];

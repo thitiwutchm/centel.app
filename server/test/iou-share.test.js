@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { cardDates, publicView, cleanSlug, newToken, cleanNote } from '../src/iouShare.js';
+import { cardDates, publicView, cleanSlug, newToken, cleanNote, cardIcons } from '../src/iouShare.js';
 
 const API = process.env.API_URL || 'http://localhost:3999';
 const run = crypto.randomBytes(4).toString('hex');
@@ -63,6 +63,12 @@ test('public view: soonest pay-by first, paid-off items kept for 60 days', () =>
   assert.deepEqual(w.note, { text: 'โอนก่อน 30 นะ', at: '2026-12-20T03:00:00Z' });
   assert.equal(cleanNote('  a\n\n\n\nb  '), 'a\n\nb');
   assert.equal(cleanNote('   '), null);
+  const png = 'data:image/png;base64,iVBORw0KGgo=';
+  assert.deepEqual(cardIcons(
+    [{ card: { name: 'America Express', billId: 'b1' } }, { card: { name: 'KTC' } }, { card: { name: 'UOB' } }, {}],
+    [{ id: 'b1', name: 'Amex', icon: png }, { id: 'b2', name: 'ktc', category: 'credit', icon: '🟦' }, { id: 'b3', name: 'x', icon: '<script>' }],
+    [{ name: 'UOB', icon: '🟥' }]),
+  { 'america express': png, ktc: '🟦', uob: '🟥' });
 });
 
 test('share links: owner only, secret token, renew and turn off', async () => {
@@ -96,6 +102,10 @@ test('share links: owner only, secret token, renew and turn off', async () => {
   assert.equal(p.total, 1500);
   assert.equal(p.items.length, 2);
   assert.equal(p.items[0].card.name, 'KTC');
+  assert.equal(p.items[0].card.icon, undefined);
+  // The card's picture from my credit card bill shows on their page.
+  await A.put('/planner', { data: { bills: [{ id: 'bk', name: 'KTC', category: 'credit', icon: '🟩' }], records: {} }, baseRev: 0 });
+  assert.equal((await pub(s.token, '?preview=1')).items[0].card.icon, '🟩');
   const body = JSON.stringify(p);
   for (const bad of ['secret-owe', 'secret-ball', '999', '777', `sa${run}`, 'Book Owner']) assert.ok(!body.includes(bad), bad);
   assert.equal(p.note, null);
