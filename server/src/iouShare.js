@@ -98,6 +98,29 @@ export function publicView(owner, share, rows, today = new Date().toISOString().
   };
 }
 
+// The card's own picture, as I set it in the app: the credit card bill it was picked from
+// (planner bills, by id, else by name), else a credit-card wallet with the same name.
+// An emoji or a small data:image URL; anything else is dropped.
+const CARD_IMG = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/;
+const iconOk = (s) => typeof s === 'string' && (CARD_IMG.test(s) ? s.length < 200000 : s.length > 0 && s.length <= 16 && !/[<>"'&]/.test(s));
+export function cardIcons(rows, bills = [], wallets = []) {
+  const key = (s) => String(s || '').trim().toLowerCase();
+  const byId = new Map(), byName = new Map();
+  for (const w of wallets) if (iconOk(w.icon)) byName.set(key(w.name), w.icon);
+  for (const b of bills) {
+    if (!b || !iconOk(b.icon)) continue;
+    byId.set(b.id, b.icon);
+    if (b.category === 'credit') byName.set(key(b.name), b.icon);
+  }
+  const out = {};
+  for (const o of rows) {
+    if (!o.card) continue;
+    const ic = (o.card.billId && byId.get(o.card.billId)) || byName.get(key(o.card.name));
+    if (ic) out[key(o.card.name)] = ic;
+  }
+  return out;
+}
+
 const bangkokToday = () => new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
 
 /* ---------- Public: GET /api/iou-public/:token ---------- */
@@ -116,7 +139,14 @@ publicIouRouter.get('/:token', rateLimit(120, 60 * 60000), wrap(async (req, res)
     [share.owner_id, share.person_key])).rows;
   // The owner's own preview (from the app) does not count as a view.
   if (req.query.preview !== '1') await pool.query('update iou_shares set views = views + 1, viewed_at = now() where id = $1', [share.id]);
-  res.json(publicView(owner, share, rows, bangkokToday()));
+  const view = publicView(owner, share, rows, bangkokToday());
+  if (rows.some((o) => o.card)) {
+    const planner = (await pool.query('select data from planner where user_id = $1', [share.owner_id])).rows[0];
+    const wallets = (await pool.query("select name, icon from wallets where owner_id = $1 and icon is not null", [share.owner_id])).rows;
+    const icons = cardIcons(rows, (planner && planner.data && planner.data.bills) || [], wallets);
+    for (const x of view.items) if (x.card && icons[x.card.name.trim().toLowerCase()]) x.card.icon = icons[x.card.name.trim().toLowerCase()];
+  }
+  res.json(view);
 }));
 
 /* ---------- Owner: /api/iou-shares ---------- */
