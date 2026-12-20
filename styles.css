@@ -723,7 +723,8 @@ main { padding: 12px 16px; max-width: 640px; margin: 0 auto; }
   flex: 1; min-width: 0; border: 0; background: none; outline: none; font-size: 17px; padding: 10px 0; color: var(--text);
 }
 .tr-body select { direction: rtl; -webkit-appearance: none; appearance: none; color: var(--accent); }
-.tr-body input::placeholder { color: var(--muted); opacity: .8; }
+.tr-body input::placeholder, .tr-body textarea::placeholder { color: var(--muted); opacity: .8; }
+.tr-body textarea { flex: 1; min-width: 0; border: 0; background: none; outline: none; font-size: 16px; line-height: 1.45; padding: 10px 0; color: var(--text); resize: none; }
 .tr-chev { color: var(--muted); flex: 0 0 auto; }
 .svg-i.flip { transform: scaleX(-1); }
 /* Amount: small label above a large number; the currency chip sits in the icon column. */

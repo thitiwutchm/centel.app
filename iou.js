@@ -541,13 +541,15 @@ async function iouShareSheet(person, opts = {}) {
         <div class="tr-body"><label for="shSlug" class="iou-slug-pre">centel.app/iou/</label><input id="shSlug" value="${esc(s ? s.slug : iouSlug(person))}" placeholder="ชื่อในลิงก์ (a-z)" autocapitalize="off" autocomplete="off" spellcheck="false" translate="no"></div></div>
       <div class="tr"><div class="tr-ico">${svgIcon('bank')}</div>
         <div class="tr-body"><input id="shPp" inputmode="numeric" value="${esc(s ? s.promptpay : lastPp)}" placeholder="พร้อมเพย์ (ไม่ใส่ก็ได้)" aria-label="พร้อมเพย์"></div></div>
+      <div class="tr"><div class="tr-ico">💬</div>
+        <div class="tr-body"><textarea id="shNote" rows="3" maxlength="500" placeholder="ข้อความถึง ${esc(person)} (ไม่ใส่ก็ได้) เช่น รอบนี้ขอก่อนวันที่ 30 นะ" aria-label="ข้อความถึงผู้รับ">${esc(s ? s.note || '' : '')}</textarea></div></div>
     </div>
-    <p class="hint">ชื่อในลิงก์ใช้ได้เฉพาะ a-z และตัวเลข ใส่ไว้ให้จำง่ายเท่านั้น ส่วนที่เปิดหน้าได้คือรหัสลับต่อท้าย · ใส่พร้อมเพย์ (เบอร์มือถือหรือเลขบัตรประชาชน) เพื่อให้หน้าแสดง QR พร้อมยอด</p>`;
+    <p class="hint">ข้อความจะขึ้นด้านบนสุดของหน้า แก้หรือลบได้ตลอด · ชื่อในลิงก์ใช้ได้เฉพาะ a-z และตัวเลข ใส่ไว้ให้จำง่ายเท่านั้น ส่วนที่เปิดหน้าได้คือรหัสลับต่อท้าย · ใส่พร้อมเพย์ (เบอร์มือถือหรือเลขบัตรประชาชน) เพื่อให้หน้าแสดง QR พร้อมยอด</p>`;
   const readFields = () => {
     const pp = $('#shPp').value.replace(/\D/g, '');
     if (pp && ![10, 13, 15].includes(pp.length)) { toast('พร้อมเพย์ต้องเป็นเบอร์ 10 หลัก หรือเลข 13 หลัก'); $('#shPp').focus(); return null; }
     try { localStorage.setItem('iou.promptpay', pp); } catch (e) { /* private mode */ }
-    return { person, slug: iouSlug($('#shSlug').value), promptpay: pp };
+    return { person, slug: iouSlug($('#shSlug').value), promptpay: pp, note: $('#shNote').value };
   };
   const save = async (body, msg) => {
     try {
