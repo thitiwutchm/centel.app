@@ -39,6 +39,7 @@ const left = (o) => Math.max(0, Math.round((Number(o.amount) - (o.repaid || []).
 const iouOut = (r) => ({
   id: r.id, dir: r.dir, kind: r.kind, person: r.person, amount: r.amount, date: r.date,
   due: r.due || undefined, note: r.note || undefined, repaid: r.repaid || [], card: r.card || undefined,
+  fx: r.fx || undefined,
 });
 
 export const iouFilesRouter = express.Router();

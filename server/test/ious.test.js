@@ -72,3 +72,18 @@ test('IOUs come along when local data is imported', async () => {
   const bs = await C.get('/bootstrap');
   assert.deepEqual(bs.ious.map((o) => o.person).sort(), ['Fern', 'Mom']);
 });
+
+test('an IOU in another currency keeps the slip amount beside the baht', async () => {
+  const id = crypto.randomUUID();
+  const fx = { cur: 'CNY', amt: 110.9, rate: 4.8, date: '2026-12-28', src: 'bot', fee: 2.5 };
+  const r = await A.put(`/ious/${id}`, { dir: 'owed', kind: 'advance', person: 'Nan', amount: 545.63, date: '2026-12-28', note: 'KFC', fx });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.iou.fx, fx);
+  assert.equal(Number(r.iou.amount), 545.63);
+  const boot = await A.get('/bootstrap');
+  assert.deepEqual(boot.ious.find((o) => o.id === id).fx, fx);
+  // Saved back in baht: fx goes away.
+  const b = await A.put(`/ious/${id}`, { dir: 'owed', kind: 'advance', person: 'Nan', amount: 500, date: '2026-12-28' });
+  assert.equal(b.iou.fx, undefined);
+  await A.del(`/ious/${id}`);
+});

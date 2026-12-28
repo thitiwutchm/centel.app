@@ -1930,7 +1930,7 @@ function txnForm(t, preset = {}, opts = {}) {
     // ติดเงิน is its own form (iou.js): it never touches a wallet. What was typed comes along.
     if (b.dataset.ttype === 'iou') {
       const amt = num($('#tAmount').value);
-      iouForm(null, { ...(amt > 0 ? { amount: amt } : {}), note: $('#tNote').value.trim() || $('#tMerchant').value.trim(), date: $('#tDate').value || dateStr(new Date()) });
+      iouForm(null, { ...(amt > 0 ? { amount: amt } : {}), currency: d.currency || 'THB', note: $('#tNote').value.trim() || $('#tMerchant').value.trim(), date: $('#tDate').value || dateStr(new Date()) });
       return;
     }
     d.type = b.dataset.ttype;

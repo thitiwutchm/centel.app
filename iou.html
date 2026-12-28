@@ -219,8 +219,14 @@
           + (f.kind === 'slip' ? '<small>สลิป</small>' : '') + '</a><a class="fd" href="' + u + '?dl=1" download="' + esc(f.name) + '" aria-label="ดาวน์โหลด ' + esc(f.name) + '">⬇︎</a></div>';
       }).join('') + '</div>';
     };
+    // Entered in another currency: "110.90 CNY" beside the baht it came to.
+    function fxText(f) {
+      var n = Number(f.amt).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      return esc(n + ' ' + f.cur);
+    }
     function itemRow(x, g) {
       var sub = [(x.kind === 'loan' ? 'ยืม ' : 'จ่ายแทน ') + thDate(x.date)];
+      if (x.fx) sub.push(fxText(x.fx));
       if (x.card && !g.oneCard) sub.push(cardText(x, false));
       if (x.paidOn) {
         return '<div class="row paid"><div class="n">' + esc(x.note) + '</div><div class="a">฿' + baht(x.amount) + '</div>'
