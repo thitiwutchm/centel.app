@@ -504,6 +504,7 @@ function iouOut(r) {
   return {
     id: r.id, dir: r.dir, kind: r.kind, person: r.person, amount: r.amount, date: r.date,
     due: r.due || undefined, note: r.note || undefined, repaid: r.repaid || [], card: r.card || undefined,
+    fx: r.fx || undefined,
   };
 }
 
@@ -540,6 +541,8 @@ function readIou(b) {
     dir, kind: b.kind === 'advance' ? 'advance' : 'loan', person, amount, date: b.date,
     due: isDate(b.due) ? b.due : null, note: str(typeof b.note === 'string' ? b.note.trim() : null, 300), repaid,
     card: readIouCard(b.card),
+    // Entered in another currency: amount is already baht, fx says what the slip said.
+    fx: readFx(b.fx),
   };
 }
 
@@ -547,13 +550,13 @@ router.put('/ious/:id', wrap(async (req, res) => {
   if (!isUuid(req.params.id)) throw bad('bad_id');
   const x = readIou(req.body || {});
   const row = await asUser(uid(req), async (db) => (await db.query(
-    `insert into ious (id, owner_id, dir, kind, person, amount, date, due, note, repaid, card)
-     values ($1, app_uid(), $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb)
+    `insert into ious (id, owner_id, dir, kind, person, amount, date, due, note, repaid, card, fx)
+     values ($1, app_uid(), $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb)
      on conflict (id) do update set dir = excluded.dir, kind = excluded.kind, person = excluded.person,
        amount = excluded.amount, date = excluded.date, due = excluded.due, note = excluded.note,
-       repaid = excluded.repaid, card = excluded.card, updated_at = now()
+       repaid = excluded.repaid, card = excluded.card, fx = excluded.fx, updated_at = now()
      returning *`,
-    [req.params.id, x.dir, x.kind, x.person, x.amount, x.date, x.due, x.note, JSON.stringify(x.repaid), x.card && JSON.stringify(x.card)])).rows[0]);
+    [req.params.id, x.dir, x.kind, x.person, x.amount, x.date, x.due, x.note, JSON.stringify(x.repaid), x.card && JSON.stringify(x.card), x.fx && JSON.stringify(x.fx)])).rows[0]);
   res.json({ ok: true, iou: iouOut(row) });
 }));
 
@@ -960,9 +963,9 @@ router.post('/import', wrap(async (req, res) => {
       let x;
       try { x = readIou(o); } catch { continue; }
       await db.query(
-        `insert into ious (id, owner_id, dir, kind, person, amount, date, due, note, repaid, card)
-         values ($1, app_uid(), $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb) on conflict (id) do nothing`,
-        [isUuid(o.id) ? o.id : crypto.randomUUID(), x.dir, x.kind, x.person, x.amount, x.date, x.due, x.note, JSON.stringify(x.repaid), x.card && JSON.stringify(x.card)]);
+        `insert into ious (id, owner_id, dir, kind, person, amount, date, due, note, repaid, card, fx)
+         values ($1, app_uid(), $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb) on conflict (id) do nothing`,
+        [isUuid(o.id) ? o.id : crypto.randomUUID(), x.dir, x.kind, x.person, x.amount, x.date, x.due, x.note, JSON.stringify(x.repaid), x.card && JSON.stringify(x.card), x.fx && JSON.stringify(x.fx)]);
     }
     return count;
   });

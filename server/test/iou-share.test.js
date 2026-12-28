@@ -65,6 +65,12 @@ test('public view: soonest pay-by first, paid-off items kept for 60 days', () =>
   assert.equal(v.done.length, 2);
   assert.equal(v.paidTotal, 100);
   assert.equal(v.note, null);
+  // A yuan slip saved as ติดเงิน: the link shows the yuan beside the baht.
+  const y = publicView({ display_name: 'Book' }, { person: 'Nan' }, [
+    { kind: 'advance', amount: 545.5, date: '2026-12-28', note: 'KFC', repaid: [], fx: { cur: 'CNY', amt: 110.9, rate: 4.8, fee: 2.5 } },
+  ], '2026-12-28');
+  assert.deepEqual(y.items[0].fx, { cur: 'CNY', amt: 110.9 });
+  assert.equal(y.items[0].left, 545.5);
   const w = publicView({ display_name: 'Book' }, { person: 'Nan', note: 'โอนก่อน 30 นะ', note_at: '2026-12-20T03:00:00Z' }, [], '2026-12-20');
   assert.deepEqual(w.note, { text: 'โอนก่อน 30 นะ', at: '2026-12-20T03:00:00Z' });
   assert.equal(cleanNote('  a\n\n\n\nb  '), 'a\n\nb');

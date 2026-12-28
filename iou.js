@@ -119,7 +119,8 @@ function iouRow(o, sel) {
         <div class="sub">${esc(iouLine(o))} · ${thDate(o.date)}${!done && iouPayBy(o) ? ` · คืนภายใน ${thDate(iouPayBy(o))}` : ''}${nf ? ` · 📎 ${nf}` : ''}</div>
         ${!done && iouCardLine(o) ? `<div class="sub iou-card-sub">${iouCardLine(o)}</div>` : ''}</div>
       <div class="right"><div class="amt iou-amt ${o.dir}">${done ? 'คืนครบแล้ว' : masked(baht(left))}</div>
-        ${part ? `<div class="sub">เต็ม ${baht(o.amount)}</div>` : done ? `<div class="sub">${baht(o.amount)}</div>` : ''}</div>
+        ${part ? `<div class="sub">เต็ม ${baht(o.amount)}</div>` : done ? `<div class="sub">${baht(o.amount)}</div>` : ''}
+        ${o.fx ? `<div class="amt-fx">${curAmt(o.fx.amt, o.fx.cur)}</div>` : ''}</div>
     </button>`;
 }
 
@@ -243,6 +244,11 @@ function iouForm(o, preset = {}, opts = {}) {
   const d = o ? { ...o, repaid: [...(o.repaid || [])] } : {
     id: newId(), dir: 'owed', kind: 'advance', person: '', amount: '', date: dateStr(new Date()), note: '', repaid: [], ...preset,
   };
+  // Another currency (a yuan slip switched here, or an entry saved that way): the amount is typed
+  // in that currency and saved in baht at the day's rate plus the fee, like a transaction.
+  // fx keeps what the slip said, so the list and the share link can show it.
+  let cur = (o ? o.fx && o.fx.cur : preset.currency) || 'THB';
+  const typed = o && o.fx ? o.fx.amt : d.amount;
   const people = iouPeople();
   const back = () => (opts.back ? opts.back() : closeSheet());
   openSheet(`
@@ -263,8 +269,8 @@ function iouForm(o, preset = {}, opts = {}) {
     </div>
     <div class="form tx-rows">
       <div class="tr tr-amt" id="iAmtWrap">
-        <div class="tr-ico"><span class="cur-chip">THB</span></div>
-        <div class="tr-body"><label class="tr-lab" for="iAmount">จำนวนเงิน</label><input id="iAmount" inputmode="decimal" placeholder="0" value="${d.amount}"></div>
+        <div class="tr-ico"><button type="button" class="cur-chip" id="iCur" aria-label="สกุลเงิน">${esc(cur)}</button></div>
+        <div class="tr-body"><label class="tr-lab" for="iAmount">จำนวนเงิน</label><input id="iAmount" inputmode="decimal" placeholder="0" value="${typed}"><div class="fx-line" id="iFx" hidden></div></div>
       </div>
       <div class="tr"><div class="tr-ico">${svgIcon('user')}</div>
         <div class="tr-body col"><input id="iPerson" aria-label="ใคร" placeholder="ใคร เช่น ชื่อเพื่อน" value="${esc(d.person)}" autocomplete="off" translate="no">
@@ -307,7 +313,14 @@ function iouForm(o, preset = {}, opts = {}) {
     <div class="save-bar"><button type="button" class="save-pill" id="iSave">${isNew ? 'บันทึกติดเงิน' : 'บันทึก'}</button></div>
   `);
 
-  const read = () => ({ ...d, person: $('#iPerson').value.trim(), amount: num($('#iAmount').value) || 0, note: $('#iNote').value.trim(), date: $('#iDate').value, due: $('#iDue').value || undefined, card: d.dir === 'owed' ? d.card : undefined });
+  // The rate for cur on the entry's day: { rate, rateDate, src }, null while it loads or failed.
+  // An edited entry keeps its own rate and fee while its currency and day stay the same.
+  const keepFx = () => o && o.fx && o.fx.cur === cur && o.date === $('#iDate').value;
+  let fxR = o && o.fx ? { rate: o.fx.rate, rateDate: o.fx.date, src: o.fx.src } : null;
+  const fee = () => (o && o.fx && o.fx.cur === cur ? o.fx.fee || 0 : fxFee());
+  const raw = () => num($('#iAmount').value) || 0;
+  const inBaht = () => (cur === 'THB' ? raw() : fxR ? fxThb(raw(), fxR.rate, fee()) : 0);
+  const read = () => ({ ...d, person: $('#iPerson').value.trim(), amount: inBaht(), fx: cur !== 'THB' && fxR && raw() > 0 ? fxOf(cur, raw(), fxR, fee()) : undefined, note: $('#iNote').value.trim(), date: $('#iDate').value, due: $('#iDue').value || undefined, card: d.dir === 'owed' ? d.card : undefined });
   // Card chips: none, each of my cards, or another card typed here. A picked card's cut and
   // due days can be changed for this row only (the bill itself is not touched).
   const cards = iouCards();
@@ -332,7 +345,8 @@ function iouForm(o, preset = {}, opts = {}) {
     const x = read();
     const cd = x.dir === 'owed' && iouCardDates(x.date, x.card);
     const payBy = iouPayBy(x);
-    $('#iSay').innerHTML = `<span class="iou-ico ${d.dir}">${IOU_EMOJI[d.dir]}</span><span>${esc(iouLine(x))}${x.amount ? ` <b>${baht(x.amount)}</b>` : ''}${x.note ? ` · ${esc(x.note)}` : ''}${
+    const sayAmt = cur === 'THB' ? (x.amount ? baht(x.amount) : '') : raw() ? `${curAmt(raw(), cur)}${x.amount ? ` (≈ ${baht(x.amount)})` : ''}` : '';
+    $('#iSay').innerHTML = `<span class="iou-ico ${d.dir}">${IOU_EMOJI[d.dir]}</span><span>${esc(iouLine(x))}${sayAmt ? ` <b>${sayAmt}</b>` : ''}${x.note ? ` · ${esc(x.note)}` : ''}${
       cd ? `<br><small>💳 ${esc(x.card.name)} ตัดรอบ ${thDate(cd.cut)}${cd.cardDue ? ` · บัตรครบกำหนด ${thDate(cd.cardDue)}` : ''}</small>` : ''}${
       payBy && x.dir === 'owed' ? `<br><small>คืนภายใน <b>${thDate(payBy)}</b></small>` : ''}</span>`;
     $('#iCardRow').hidden = d.dir !== 'owed';
@@ -357,8 +371,28 @@ function iouForm(o, preset = {}, opts = {}) {
       $('#iRepay').textContent = d.dir === 'owed' ? 'ได้รับเงินคืน' : 'คืนเงินแล้ว';
     }
   };
+  let fxSeq = 0;
+  const paintFx = async () => {
+    const el = $('#iFx');
+    if (!el) return;
+    if (cur === 'THB') { el.hidden = true; fxR = null; paint(); return; }
+    el.hidden = false;
+    const seq = ++fxSeq;
+    if (!keepFx()) {
+      fxR = null;
+      el.textContent = 'กำลังดึงอัตราแลกเปลี่ยน…';
+      try { fxR = await fxRate(cur, fxDay($('#iDate').value)); } catch (e) { /* shown below */ }
+      if (seq !== fxSeq || !$('#iFx')) return;
+    }
+    el.innerHTML = fxR ? fxLine(cur, raw(), fxR, fee()) : 'ดึงอัตราแลกเปลี่ยนไม่ได้ ลองใหม่อีกครั้ง';
+    paint();
+  };
   paint();
+  paintFx();
 
+  $('#iCur').addEventListener('click', () => currencyPicker(cur, (code) => { cur = code; $('#iCur').textContent = code; paintFx(); }));
+  $('#iAmount').addEventListener('input', () => { if (cur !== 'THB' && fxR) $('#iFx').innerHTML = fxLine(cur, raw(), fxR, fee()); });
+  $('#iDate').addEventListener('change', paintFx);
   $('#iDir').addEventListener('click', (e) => { const b = e.target.closest('[data-dir]'); if (b) { d.dir = b.dataset.dir; paint(); } });
   $('#iKind').addEventListener('click', (e) => { const b = e.target.closest('[data-kind]'); if (b) { d.kind = b.dataset.kind; paint(); } });
   $('#iCards').addEventListener('click', (e) => {
@@ -382,6 +416,7 @@ function iouForm(o, preset = {}, opts = {}) {
     x.setDate(x.getDate() + Number(b.dataset.step));
     $('#iDate').value = dateStr(x);
     paint();
+    paintFx();
   }));
   if ($('#iPeople')) $('#iPeople').addEventListener('click', (e) => { const b = e.target.closest('[data-person]'); if (b) { $('#iPerson').value = b.dataset.person; paint(); } });
   if ($('#txType')) $('#txType').addEventListener('click', (e) => {
@@ -389,11 +424,12 @@ function iouForm(o, preset = {}, opts = {}) {
     if (!b || b.dataset.ttype === 'iou') return;
     // Back to the usual form, keeping the amount, note and day.
     const x = read();
-    txnForm(null, { type: b.dataset.ttype, ...(x.amount ? { amount: x.amount } : {}), note: x.note, date: x.date });
+    txnForm(null, { type: b.dataset.ttype, ...(raw() ? { amount: raw() } : {}), currency: cur, note: x.note, date: x.date });
   });
 
   const check = (x) => {
-    if (!(x.amount > 0)) { toast('กรุณาใส่จำนวนเงิน'); $('#iAmount').focus(); return false; }
+    if (!(raw() > 0)) { toast('กรุณาใส่จำนวนเงิน'); $('#iAmount').focus(); return false; }
+    if (!(x.amount > 0)) { toast('ยังไม่ได้อัตราแลกเปลี่ยน ลองกดบันทึกอีกครั้ง'); paintFx(); return false; }
     if (!x.person) { toast('กรุณาใส่ชื่อคน'); $('#iPerson').focus(); return false; }
     if (!x.date) { toast('กรุณาเลือกวันที่'); return false; }
     if (x.card && !x.card.name) { toast('กรุณาใส่ชื่อบัตร'); $('#iCardName').focus(); return false; }
@@ -402,6 +438,7 @@ function iouForm(o, preset = {}, opts = {}) {
   const clean = (x) => {
     const out = { id: x.id, dir: x.dir, kind: x.kind, person: x.person.slice(0, 80), amount: Math.round(x.amount * 100) / 100, date: x.date, repaid: x.repaid };
     if (x.due) out.due = x.due;
+    if (x.fx) out.fx = x.fx;
     if (x.note) out.note = x.note.slice(0, 300);
     if (x.dir === 'owed' && x.card && x.card.name) {
       out.card = { name: x.card.name.slice(0, 60) };

@@ -71,6 +71,8 @@ export function publicView(owner, share, rows, today = new Date().toISOString().
       note: o.note || (o.kind === 'advance' ? 'สำรองจ่าย' : 'ยืมเงิน'), kind: o.kind, date: o.date,
       amount: Number(o.amount), left: l, paid: Math.round((Number(o.amount) - l) * 100) / 100,
     };
+    // Entered in another currency: what the slip said, beside the baht it came to.
+    if (o.fx && o.fx.cur && Number(o.fx.amt) > 0) item.fx = { cur: o.fx.cur, amt: Number(o.fx.amt) };
     if (o.card) item.card = { name: o.card.name, cutDay: o.card.cutDay || undefined, dueDay: o.card.dueDay || undefined };
     if (cd) Object.assign(item, cd);
     if (o.due) item.due = o.due;
@@ -139,7 +141,7 @@ publicIouRouter.get('/:token', rateLimit(120, 60 * 60000), wrap(async (req, res)
   const owner = (await pool.query('select display_name, nickname from users where id = $1', [share.owner_id])).rows[0];
   if (!owner) throw bad('not_found', 404);
   const rows = (await pool.query(
-    "select id, kind, amount, date, due, note, repaid, card from ious where owner_id = $1 and dir = 'owed' and lower(btrim(person)) = $2 order by date, created_at",
+    "select id, kind, amount, date, due, note, repaid, card, fx from ious where owner_id = $1 and dir = 'owed' and lower(btrim(person)) = $2 order by date, created_at",
     [share.owner_id, share.person_key])).rows;
   // The owner's own preview (from the app) does not count as a view.
   if (req.query.preview !== '1') await pool.query('update iou_shares set views = views + 1, viewed_at = now() where id = $1', [share.id]);
