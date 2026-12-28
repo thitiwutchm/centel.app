@@ -2145,3 +2145,20 @@ a.btn { text-decoration: none; text-align: center; box-sizing: border-box; }
 .iou-link-btns .btn { margin: 0; min-height: 42px; padding: 0 8px; }
 .tr-body .iou-slug-pre { flex: 0 0 auto; color: var(--muted); font-size: 14px; }
 .tr-ico > .svg-i.sm { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+
+/* ติดเงิน: tick several paid, receipts (PR: iou receipts) */
+.iou-item.pickable { position: relative; }
+.iou-tick { flex: 0 0 auto; width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--muted); display: grid; place-items: center; font-size: 14px; font-weight: 700; color: #fff; margin-right: 4px; }
+.iou-item.picked .iou-tick { background: var(--accent); border-color: var(--accent); }
+.iou-item.picked { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.iou-pick-all { display: block; margin: -4px 4px 6px auto; font-size: 13px; }
+.iou-paybar .save-pill:disabled { opacity: .55; }
+.iou-attach { cursor: pointer; }
+.iou-file { display: flex; align-items: center; gap: 4px; }
+.iou-file-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; }
+.iou-file-open .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iou-pick-files { display: flex; flex-wrap: wrap; gap: 6px; }
+.iou-pick-files .chip button { border: 0; background: none; color: var(--muted); padding: 0 0 0 4px; font: inherit; }
+.iou-pay-total { text-align: center; color: var(--muted); margin: 4px 0 14px; }
+.iou-pay-total b { display: block; font-size: 34px; color: var(--text); font-weight: 700; margin-top: 2px; }
+.iou-fileview .iou-pdf { width: min(100vw, 900px); height: 86vh; border: 0; background: #fff; border-radius: 10px; }

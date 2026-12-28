@@ -81,6 +81,13 @@
     .row.open .n { -webkit-line-clamp: unset; display: block; }
     .row .a { font-weight: 700; font-size: 15.5px; text-align: right; white-space: nowrap; }
     .row .s { grid-column: 1 / -1; color: var(--muted); font-size: 12.5px; }
+    .files { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+    .file { display: flex; align-items: stretch; border-radius: 12px; background: var(--bg); overflow: hidden; }
+    .file a { color: var(--ink); text-decoration: none; display: flex; align-items: center; }
+    .file .fo { flex: 1; min-width: 0; gap: 8px; padding: 9px 12px; font-size: 13.5px; }
+    .file .fo span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .file .fo small { flex: 0 0 auto; font-size: 11.5px; color: var(--muted); border: 1px solid var(--line); border-radius: 99px; padding: 0 6px; }
+    .file .fd { flex: 0 0 auto; padding: 0 14px; color: var(--accent); font-weight: 700; font-size: 16px; border-left: 1px solid var(--line); }
     .gsum { display: flex; justify-content: space-between; padding: 11px 16px; border-top: 1px solid var(--line); font-size: 14px; font-weight: 600; }
     .qr { margin-top: 26px; background: var(--card); border-radius: 22px; padding: 18px; text-align: center; box-shadow: 0 1px 0 var(--line); }
     .qr h4 { margin: 0 0 4px; font-size: 16px; }
@@ -187,13 +194,22 @@
       if (full && x.cardDue) bits.push('ครบกำหนดบัตร <b>' + thDate(x.cardDue) + '</b>');
       return cardIco(x.card, full) + (full ? '<b>' + esc(x.card.name) + '</b>' : esc(shortCard(x.card.name))) + (bits.length ? ' · ' + bits.join(' · ') : '');
     }
+    // Each receipt: open it (PDF / image in the browser) or download it.
+    var fileLinks = function (x) {
+      if (!x.files || !x.files.length) return '';
+      return '<div class="files">' + x.files.map(function (f) {
+        var u = '/api/iou-public/' + token + '/files/' + f.id;
+        return '<div class="file"><a class="fo" href="' + u + '" target="_blank" rel="noopener">' + (f.type === 'application/pdf' ? '📄' : '🖼️') + ' <span>' + esc(f.name) + '</span>'
+          + (f.kind === 'slip' ? '<small>สลิป</small>' : '') + '</a><a class="fd" href="' + u + '?dl=1" download="' + esc(f.name) + '" aria-label="ดาวน์โหลด ' + esc(f.name) + '">⬇︎</a></div>';
+      }).join('') + '</div>';
+    };
     function itemRow(x, g) {
       var sub = [(x.kind === 'loan' ? 'ยืม ' : 'จ่ายแทน ') + thDate(x.date)];
       if (x.card && !g.oneCard) sub.push(cardText(x, false));
       if (x.payBy && g.dates > 1) sub.push('จ่ายภายใน ' + thDate(x.payBy));
       if (x.paid > 0) sub.push('จ่ายแล้ว ฿' + baht(x.paid) + ' จาก ฿' + baht(x.amount));
       return '<div class="row"><div class="n">' + esc(x.note) + '</div><div class="a">฿' + baht(x.left) + '</div>'
-        + '<div class="s">' + sub.join(' · ') + '</div></div>';
+        + '<div class="s">' + sub.join(' · ') + '</div>' + fileLinks(x) + '</div>';
     }
 
     function render(d) {
@@ -267,14 +283,14 @@
           + '<div class="qramt" id="qramt"></div><div class="ppid">พร้อมเพย์ ' + esc(ppFmt(d.promptpay)) + '<button type="button" id="ppcopy">คัดลอก</button></div></section>';
       }
       if (d.done.length) {
-        html += '<details><summary>จ่ายครบแล้ว (' + d.done.length + ')</summary><div class="card done">' + d.done.map(function (x) {
-          return '<div class="row"><div class="n">' + esc(x.note) + '</div><div class="a">✓ ฿' + baht(x.amount) + '</div><div class="s">จ่ายครบเมื่อ ' + thDate(x.paidOn) + '</div><div></div></div>';
+        html += '<details' + (d.done.some(function (x) { return x.files && x.files.length; }) ? ' open' : '') + '><summary>จ่ายครบแล้ว (' + d.done.length + ')</summary><div class="card done">' + d.done.map(function (x) {
+          return '<div class="row"><div class="n">' + esc(x.note) + '</div><div class="a">✓ ฿' + baht(x.amount) + '</div><div class="s">จ่ายครบเมื่อ ' + thDate(x.paidOn) + '</div>' + fileLinks(x) + '</div>';
         }).join('') + '</div></details>';
       }
       html += '<div class="foot">ข้อมูลจาก ' + esc(d.owner.name) + ' อัปเดตทุกครั้งที่เปิดหน้านี้<br>หน้านี้แสดงเฉพาะรายการของคุณ · <a href="/" rel="noopener">Centel</a></div>';
       $app.innerHTML = html;
 
-      $app.addEventListener('click', function (e) { var r = e.target.closest('.row'); if (r) r.classList.toggle('open'); });
+      $app.addEventListener('click', function (e) { if (e.target.closest('a')) return; var r = e.target.closest('.row'); if (r) r.classList.toggle('open'); });
       var qr = document.getElementById('qr');
       if (qr) {
         var draw = function (amt) {

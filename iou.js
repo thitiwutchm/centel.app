@@ -105,15 +105,18 @@ function deleteIou(o) {
 const IOU_ICON = '<path d="M7 10.5 4 13.5l3 3M4 13.5h9M17 13.5l3-3-3-3M20 10.5h-9"/>';
 const IOU_EMOJI = { owed: '🫴', owe: '🙏' };
 
-function iouRow(o) {
+function iouRow(o, sel) {
   const left = iouLeft(o);
   const done = left <= 0;
   const part = !done && left < o.amount;
+  const nf = iouFilesOf(o.id).length;
+  const pick = sel && !done;
   return `
-    <button class="item iou-item${done ? ' done' : ''}" data-iou="${o.id}">
+    <button class="item iou-item${done ? ' done' : ''}${pick ? ' pickable' : ''}${pick && sel.has(o.id) ? ' picked' : ''}" data-iou="${o.id}">
+      ${pick ? `<span class="iou-tick" aria-hidden="true">${sel.has(o.id) ? '✓' : ''}</span>` : ''}
       <div class="ico round iou-ico ${o.dir}">${IOU_EMOJI[o.dir]}</div>
       <div class="main"><div class="name"><span translate="no">${esc(o.note || (o.kind === 'advance' ? 'สำรองจ่าย' : 'ยืมเงิน'))}</span></div>
-        <div class="sub">${esc(iouLine(o))} · ${thDate(o.date)}${!done && iouPayBy(o) ? ` · คืนภายใน ${thDate(iouPayBy(o))}` : ''}</div>
+        <div class="sub">${esc(iouLine(o))} · ${thDate(o.date)}${!done && iouPayBy(o) ? ` · คืนภายใน ${thDate(iouPayBy(o))}` : ''}${nf ? ` · 📎 ${nf}` : ''}</div>
         ${!done && iouCardLine(o) ? `<div class="sub iou-card-sub">${iouCardLine(o)}</div>` : ''}</div>
       <div class="right"><div class="amt iou-amt ${o.dir}">${done ? 'คืนครบแล้ว' : masked(baht(left))}</div>
         ${part ? `<div class="sub">เต็ม ${baht(o.amount)}</div>` : done ? `<div class="sub">${baht(o.amount)}</div>` : ''}</div>
@@ -137,7 +140,7 @@ function iouCard() {
     <div class="section-row"><span>ติดเงิน</span><button class="link-btn" data-action="ious">ดูทั้งหมด</button></div>
     <div class="card list-card iou-card">
       ${iouTiles(t)}
-      ${open.map(iouRow).join('')}
+      ${open.map((o) => iouRow(o)).join('')}
     </div>`;
 }
 
@@ -146,6 +149,9 @@ function iouCard() {
 function iouListSheet(dir = '') {
   let filter = dir;
   let showDone = false;
+  // Ticking: one person at a time, only what they still owe me.
+  let pickFor = '';
+  const sel = new Set();
   const paint = () => {
     const all = money.ious || [];
     const list = all.filter((o) => !filter || o.dir === filter);
@@ -172,8 +178,10 @@ function iouListSheet(dir = '') {
       ${gl.length ? gl.map((g) => `
         <div class="section-row iou-person"><span translate="no">${esc(g.name)}</span>
           ${g.items.some((o) => o.dir === 'owed') ? `<button type="button" class="iou-share-btn${iouShareFor(g.name) ? ' on' : ''}" data-share="${esc(g.name)}">${IOU_LINK_SVG}${iouShareFor(g.name) ? 'ลิงก์' : 'ส่งลิงก์'}</button>` : ''}
+          ${isCloud() && g.items.filter((o) => o.dir === 'owed').length > 1 ? `<button type="button" class="iou-share-btn iou-pick-btn${pickFor === iouKey(g.name) ? ' on' : ''}" data-pick="${esc(g.name)}">${pickFor === iouKey(g.name) ? 'ยกเลิก' : '☑︎ ติ๊กจ่าย'}</button>` : ''}
           <b class="iou-net ${g.net >= 0 ? 'owed' : 'owe'}">${g.net >= 0 ? 'ติดฉัน' : 'ฉันติด'} ${masked(baht(Math.abs(Math.round(g.net * 100) / 100)))}</b></div>
-        <div class="card list-card">${g.items.map(iouRow).join('')}</div>`).join('') : `
+        ${pickFor === iouKey(g.name) ? `<button type="button" class="link-btn iou-pick-all" data-pickall="${esc(g.name)}">${g.items.filter((o) => o.dir === 'owed').every((o) => sel.has(o.id)) ? 'ไม่เลือกทั้งหมด' : 'เลือกทั้งหมด'}</button>` : ''}
+        <div class="card list-card">${g.items.map((o) => iouRow(o, pickFor === iouKey(g.name) && o.dir === 'owed' ? sel : null)).join('')}</div>`).join('') : `
         <div class="card empty-card">
           <div class="e-ico">🤝</div>
           <b>${all.length ? 'ไม่มีเงินค้างอยู่' : 'ยังไม่มีรายการติดเงิน'}</b>
@@ -181,7 +189,10 @@ function iouListSheet(dir = '') {
         </div>`}
       ${done.length ? `
         <button type="button" class="section-row iou-done-toggle" id="iouDoneT"><span>คืนครบแล้ว (${done.length})</span>${svgIcon('chev', `svg-i sm${showDone ? ' down' : ''}`)}</button>
-        ${showDone ? `<div class="card list-card">${done.map(iouRow).join('')}</div>` : ''}` : ''}`;
+        ${showDone ? `<div class="card list-card">${done.map((o) => iouRow(o)).join('')}</div>` : ''}` : ''}
+      ${pickFor ? `<div class="save-bar iou-paybar"><button type="button" class="save-pill" id="iouPaySel" ${sel.size ? '' : 'disabled'}>${sel.size
+        ? `จ่ายแล้ว ${sel.size} รายการ · ${baht(Math.round([...sel].reduce((t, id) => t + iouLeft((money.ious || []).find((o) => o.id === id) || { amount: 0 }), 0) * 100) / 100)}`
+        : 'เลือกรายการที่จ่ายแล้ว'}</button></div>` : ''}`;
   };
   openSheet(`
     <div class="sheet-head">
@@ -193,8 +204,23 @@ function iouListSheet(dir = '') {
   `);
   paint();
   // Which people already have a link (shown on their share button).
-  if (isCloud()) iouLoadShares().then(() => { if ($('#iouBody')) paint(); });
+  if (isCloud()) Promise.all([iouLoadShares(), iouLoadFiles()]).then(() => { if ($('#iouBody')) paint(); });
   $('#iouBody').addEventListener('click', (e) => {
+    const pk = e.target.closest('[data-pick]');
+    if (pk) { const k = iouKey(pk.dataset.pick); pickFor = pickFor === k ? '' : k; sel.clear(); paint(); return; }
+    const pa = e.target.closest('[data-pickall]');
+    if (pa) {
+      const mine = (money.ious || []).filter((o) => o.dir === 'owed' && iouOpen(o) && iouKey(o.person) === pickFor);
+      if (mine.every((o) => sel.has(o.id))) sel.clear(); else mine.forEach((o) => sel.add(o.id));
+      paint(); return;
+    }
+    if (e.target.closest('#iouPaySel')) {
+      if (!sel.size) return;
+      iouPaySheet([...sel], { back: () => iouListSheet(filter), done: () => iouListSheet(filter) });
+      return;
+    }
+    const pr = e.target.closest('.iou-item.pickable');
+    if (pr) { const id = pr.dataset.iou; if (sel.has(id)) sel.delete(id); else sel.add(id); paint(); return; }
     const f = e.target.closest('[data-iou-f]');
     if (f) { filter = f.dataset.iouF; paint(); return; }
     const tile = e.target.closest('.iou-tile');
@@ -273,6 +299,9 @@ function iouForm(o, preset = {}, opts = {}) {
       <div class="section-row"><span>ประวัติการคืน</span><span class="iou-left" id="iLeft"></span></div>
       <div class="card list-card" id="iRepaid"></div>
       <button class="btn" id="iRepay">${d.dir === 'owed' ? 'ได้รับเงินคืน' : 'คืนเงินแล้ว'}</button>
+      ${isCloud() ? `<div class="section-row"><span>ใบเสร็จ / สลิป</span><label class="link-btn strong iou-attach">＋ แนบไฟล์<input type="file" id="iFile" accept="application/pdf,image/jpeg,image/png,image/heic,image/webp" multiple hidden></label></div>
+      <div class="card list-card" id="iFiles"></div>
+      ${d.dir === 'owed' ? '<p class="hint">ไฟล์ที่แนบ (PDF, JPEG, PNG) จะขึ้นในลิงก์ที่ส่งให้คนที่ติดเงิน ให้เขาเปิดหรือดาวน์โหลดได้ทีละรายการ</p>' : ''}` : ''}
       ${d.dir === 'owed' ? `<button class="btn ghost" id="iShare">🔗 ส่งลิงก์ให้ <span translate="no">${esc(d.person)}</span> ดูยอดค้าง</button>` : ''}
       <button class="btn danger" id="iDel">ลบรายการ</button>`}
     <div class="save-bar"><button type="button" class="save-pill" id="iSave">${isNew ? 'บันทึกติดเงิน' : 'บันทึก'}</button></div>
@@ -402,6 +431,35 @@ function iouForm(o, preset = {}, opts = {}) {
     render(); paint();
     toast('ลบการคืนแล้ว รายการในกระเป๋าเงิน (ถ้ามี) ยังอยู่');
   });
+  if ($('#iFiles')) {
+    const paintFiles = () => { if ($('#iFiles')) $('#iFiles').innerHTML = iouFileRows(iouFilesOf(d.id)) || '<div class="muted pad">ยังไม่มีไฟล์</div>'; };
+    paintFiles();
+    iouLoadFiles().then(paintFiles);
+    $('#iFile').addEventListener('change', async (e) => {
+      const fs = [...e.target.files];
+      e.target.value = '';
+      if (!fs.length) return;
+      const x = read();
+      if (!check(x)) return;
+      saveIou(clean(x));
+      await cloud.queue;
+      toast('กำลังอัปโหลด…');
+      const n = await iouUploadFiles([d.id], fs, 'receipt');
+      if (n) { toast(`แนบแล้ว ${n} ไฟล์`); render(); }
+      paintFiles();
+    });
+    $('#iFiles').addEventListener('click', async (e) => {
+      const del = e.target.closest('[data-fdel]');
+      if (del) {
+        const f = (iouFiles || []).find((x) => x.id === del.dataset.fdel);
+        if (!f || !(await glassConfirm({ title: 'ลบไฟล์นี้?', text: f.iouIds.length > 1 ? `${f.name} แนบไว้กับ ${f.iouIds.length} รายการ จะหายจากทุกรายการและจากลิงก์` : `${f.name} จะหายจากลิงก์ด้วย`, ok: 'ลบไฟล์' }))) return;
+        try { await api('DELETE', `/iou-files/${f.id}`); iouFiles = iouFiles.filter((x) => x.id !== f.id); paintFiles(); render(); toast('ลบไฟล์แล้ว'); } catch (err) { toast(cloudErr(err)); }
+        return;
+      }
+      const op = e.target.closest('[data-fopen]');
+      if (op) iouOpenFile((iouFiles || []).find((x) => x.id === op.dataset.fopen));
+    });
+  }
   $('#iRepay').addEventListener('click', () => {
     const x = read();
     if (!check(x)) return;
@@ -495,6 +553,109 @@ function iouRepaySheet(o, opts = {}) {
    card it went on, when that card is cut and when to pay back; plus my nickname and, if I add
    one, a PromptPay QR. Never my wallets, other people, or what I owe them. */
 
+/* ---------- Receipts and ticking several paid (migration 054) ----------
+   Files (PDF / JPEG / PNG) sit in my account; each belongs to one or more items. A slip
+   added while ticking several items paid belongs to all of them. The person's link lists
+   each item's files to open or download. */
+
+let iouFiles = null; // [{ id, iouIds, kind, name, type, size, createdAt }] once loaded
+const iouFilesOf = (id) => (iouFiles || []).filter((f) => f.iouIds.includes(id));
+async function iouLoadFiles() {
+  if (!isCloud()) return [];
+  try { iouFiles = (await api('GET', '/iou-files')).files || []; } catch (e) { iouFiles = iouFiles || []; }
+  return iouFiles;
+}
+const IOU_FILE_OK = /^(application\/pdf|image\/(jpeg|png|webp|heic))$/;
+const iouFileType = (f) => f.type || (/\.pdf$/i.test(f.name) ? 'application/pdf' : /\.png$/i.test(f.name) ? 'image/png' : /\.hei[cf]$/i.test(f.name) ? 'image/heic' : 'image/jpeg');
+// Uploads each file for these items; returns how many went up.
+async function iouUploadFiles(ids, files, kind) {
+  let n = 0;
+  for (const f of files) {
+    const type = iouFileType(f);
+    if (!IOU_FILE_OK.test(type)) { toast(`${f.name}: แนบได้เฉพาะ PDF หรือรูป`); continue; }
+    if (f.size > 10 * 1024 * 1024) { toast(`${f.name}: ไฟล์ใหญ่เกิน 10 MB`); continue; }
+    try {
+      const res = await fetch(`/api/iou-files?ious=${ids.join(',')}&kind=${kind}&name=${encodeURIComponent(f.name)}`, {
+        method: 'POST', credentials: 'same-origin', headers: { 'content-type': type, 'x-centel': '1' }, body: f,
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw Object.assign(new Error(j.error || `http_${res.status}`), { status: res.status });
+      iouFiles = [...(iouFiles || []), j.file];
+      n++;
+    } catch (e) { toast(e.message === 'storage_disabled' ? 'ที่เก็บไฟล์ยังไม่พร้อม' : `อัปโหลด ${f.name} ไม่สำเร็จ`); }
+  }
+  return n;
+}
+const iouFileIco = (f) => (f.type === 'application/pdf' ? '📄' : '🖼️');
+const iouFileSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+function iouFileRows(files) {
+  return files.map((f) => `
+    <div class="item iou-file">
+      <button type="button" class="iou-file-open" data-fopen="${f.id}"><div class="ico round">${iouFileIco(f)}</div>
+        <div class="main"><div class="name">${esc(f.name)}</div><div class="sub">${f.kind === 'slip' ? 'สลิปโอน' : 'ใบเสร็จ'} · ${iouFileSize(f.size)}${f.iouIds.length > 1 ? ` · ใช้กับ ${f.iouIds.length} รายการ` : ''}</div></div></button>
+      <button type="button" class="round-btn bare" data-fdel="${f.id}" aria-label="ลบไฟล์">${svgIcon('trash', 'svg-i sm')}</button>
+    </div>`).join('');
+}
+// Opens a file in an overlay inside the app (a new tab would leave the iOS app without the sign-in).
+async function iouOpenFile(f) {
+  if (!f) return;
+  const v = document.createElement('div');
+  v.className = 'slipview on iou-fileview';
+  v.innerHTML = `<div class="sv-scroll"><div class="sv-spin"></div></div><button type="button" class="sv-close" aria-label="ปิด">✕</button>`;
+  document.body.appendChild(v);
+  let url = '';
+  const close = () => { v.remove(); if (url) URL.revokeObjectURL(url); };
+  v.querySelector('.sv-close').addEventListener('click', close);
+  try {
+    const res = await fetch(`/api/iou-files/${f.id}`, { credentials: 'same-origin' });
+    if (!res.ok) throw new Error('http');
+    url = URL.createObjectURL(await res.blob());
+    v.querySelector('.sv-scroll').innerHTML = f.type === 'application/pdf'
+      ? `<iframe class="iou-pdf" src="${url}" title="${esc(f.name)}"></iframe>`
+      : `<img src="${url}" alt="${esc(f.name)}">`;
+  } catch (e) { close(); toast('เปิดไฟล์ไม่ได้'); }
+}
+
+// Several of one person's items paid at once: the date, and optionally the slip(s) for them.
+function iouPaySheet(ids, opts = {}) {
+  const items = ids.map((id) => (money.ious || []).find((o) => o.id === id)).filter(Boolean);
+  if (!items.length) return;
+  const total = Math.round(items.reduce((t, o) => t + iouLeft(o), 0) * 100) / 100;
+  let files = [];
+  openSheet(`
+    <div class="sheet-head">
+      <button class="close-x" id="ipBack" aria-label="กลับ"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <h2>จ่ายแล้ว ${items.length} รายการ</h2><span class="sheet-head-pad"></span></div>
+    <div class="iou-pay-total"><span translate="no">${esc(items[0].person)}</span> คืนเงิน<b>${baht(total)}</b></div>
+    <div class="card list-card">${items.map((o) => `<div class="item"><div class="main"><div class="name">${esc(o.note || (o.kind === 'advance' ? 'สำรองจ่าย' : 'ยืมเงิน'))}</div><div class="sub">${thDate(o.date)}</div></div><div class="right"><div class="amt">${baht(iouLeft(o))}</div></div></div>`).join('')}</div>
+    <div class="form tx-rows">
+      <div class="tr tr-date"><div class="tr-ico">${svgIcon('cal')}</div>
+        <div class="tr-body"><label for="ipDate">วันที่ได้รับเงิน</label><span style="flex:1"></span><input type="date" id="ipDate" value="${dateStr(new Date())}"></div></div>
+      <div class="tr"><div class="tr-ico">📎</div>
+        <div class="tr-body col"><label class="iou-attach link-btn strong">＋ แนบสลิป / ใบเสร็จ (PDF, JPEG)<input type="file" id="ipFile" accept="application/pdf,image/jpeg,image/png,image/heic,image/webp" multiple hidden></label>
+          <div class="iou-pick-files" id="ipFiles"></div></div></div>
+    </div>
+    <p class="hint">ทุกรายการที่เลือกจะเปลี่ยนเป็นคืนครบแล้ว ไฟล์ที่แนบจะอยู่กับทุกรายการ และขึ้นในลิงก์ที่ส่งให้ <span translate="no">${esc(items[0].person)}</span></p>
+    <div class="save-bar"><button type="button" class="save-pill" id="ipSave">บันทึกว่าจ่ายแล้ว</button></div>`);
+  const paintFiles = () => { $('#ipFiles').innerHTML = files.map((f, i) => `<span class="chip">${iouFileIco({ type: iouFileType(f) })} ${esc(f.name)} <button type="button" data-rm="${i}" aria-label="เอาออก">✕</button></span>`).join(''); };
+  $('#ipBack').addEventListener('click', () => (opts.back ? opts.back() : closeSheet()));
+  $('#ipFile').addEventListener('change', (e) => { files = [...files, ...e.target.files].slice(0, 10); e.target.value = ''; paintFiles(); });
+  $('#ipFiles').addEventListener('click', (e) => { const b = e.target.closest('[data-rm]'); if (b) { files.splice(Number(b.dataset.rm), 1); paintFiles(); } });
+  $('#ipSave').addEventListener('click', async (e) => {
+    const btn = e.target;
+    btn.disabled = true;
+    try {
+      await cloud.queue;
+      const r = await api('POST', '/iou-pay', { ids: items.map((o) => o.id), date: $('#ipDate').value });
+      (r.ious || []).forEach((o) => upsert(money.ious, o));
+      if (files.length) { btn.textContent = 'กำลังอัปโหลด…'; await iouUploadFiles(items.map((o) => o.id), files, 'slip'); }
+      render();
+      toast(`จ่ายแล้ว ${items.length} รายการ · ${baht(total)}`);
+      if (opts.done) opts.done(); else closeSheet();
+    } catch (err) { btn.disabled = false; toast(cloudErr(err)); }
+  });
+}
+
 const IOU_LINK_SVG = '<svg class="svg-i sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1.2 1.2M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2"/></svg>';
 let iouShares = null; // [{ id, person, slug, token, path, promptpay, views, viewedAt }] once loaded
 const iouKey = (s) => String(s || '').trim().toLowerCase();
@@ -532,7 +693,7 @@ async function iouShareSheet(person, opts = {}) {
   const preview = `
     <div class="section-row"><span>สิ่งที่ <span translate="no">${esc(person)}</span> เห็น</span><b class="iou-net owed">${baht(sum.total)}</b></div>
     <div class="card list-card iou-share-preview">
-      ${sum.items.length ? sum.items.map(iouRow).join('') : '<div class="muted pad">ไม่มียอดค้าง หน้านี้จะขึ้นว่าจ่ายครบแล้ว</div>'}
+      ${sum.items.length ? sum.items.map((o) => iouRow(o)).join('') : '<div class="muted pad">ไม่มียอดค้าง หน้านี้จะขึ้นว่าจ่ายครบแล้ว</div>'}
     </div>
     <p class="hint">🔒 เขาเห็นเฉพาะรายการที่เขาติดคุณ (ค่าอะไร ยอดค้าง วันที่ บัตรที่ใช้ วันตัดรอบ และวันที่ควรคืน) กับชื่อเล่นของคุณ ไม่เห็นกระเป๋าเงิน รายการอื่น หรือคนอื่น</p>`;
   const fields = (s) => `

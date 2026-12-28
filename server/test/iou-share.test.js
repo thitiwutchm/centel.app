@@ -21,7 +21,12 @@ function agent() {
     const json = await res.json().catch(() => ({}));
     return { status: res.status, ...json };
   };
-  return { get: (p) => call('GET', p), post: (p, b) => call('POST', p, b), put: (p, b) => call('PUT', p, b), del: (p) => call('DELETE', p) };
+  const upload = async (path, buf, type) => {
+    const res = await fetch(API + '/api' + path, { method: 'POST', headers: { 'content-type': type, 'x-centel': '1', cookie }, body: buf });
+    return { status: res.status, ...(await res.json().catch(() => ({}))) };
+  };
+  const raw = (path) => fetch(API + '/api' + path, { headers: { 'x-centel': '1', cookie } });
+  return { upload, raw, get: (p) => call('GET', p), post: (p, b) => call('POST', p, b), put: (p, b) => call('PUT', p, b), del: (p) => call('DELETE', p) };
 }
 const pub = async (token, q = '') => {
   const res = await fetch(`${API}/api/iou-public/${token}${q}`);
@@ -141,4 +146,59 @@ test('share links: owner only, secret token, renew and turn off', async () => {
   // Needs sign-in to manage.
   const anon = await fetch(`${API}/api/iou-shares`);
   assert.equal(anon.status, 401);
+});
+
+test('receipts on items, tick several paid, the link downloads each receipt', async () => {
+  const A = agent(), B = agent();
+  await A.post('/auth/register', { email: `fa${run}@t.dev`, password: 'password-a', name: 'Book', nickname: 'บุ๊ค' });
+  await B.post('/auth/register', { email: `fb${run}@t.dev`, password: 'password-b', name: 'Other' });
+  const [i1, i2, i3, iX] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+  await A.put(`/ious/${i1}`, { dir: 'owed', kind: 'advance', person: 'Nan', amount: 1000, date: '2026-12-01', note: 'โรงแรม' });
+  await A.put(`/ious/${i2}`, { dir: 'owed', kind: 'advance', person: 'Nan', amount: 500, date: '2026-12-02', note: 'ตั๋ว', repaid: [{ date: '2026-12-03', amount: 100 }] });
+  await A.put(`/ious/${i3}`, { dir: 'owed', kind: 'advance', person: 'Nan', amount: 70, date: '2026-12-04', note: 'กาแฟ' });
+  await A.put(`/ious/${iX}`, { dir: 'owed', kind: 'advance', person: 'Ball', amount: 90, date: '2026-12-04', note: 'อื่น' });
+  const pdf = Buffer.from('%PDF-1.4 hotel invoice');
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+
+  // A receipt for one item; a bad type, an empty file and someone else's item are refused.
+  const r1 = await A.upload(`/iou-files?ious=${i1}&name=${encodeURIComponent('ใบเสร็จ โรงแรม.pdf')}`, pdf, 'application/pdf');
+  assert.equal(r1.file.name, 'ใบเสร็จ โรงแรม.pdf');
+  assert.equal((await A.upload(`/iou-files?ious=${i1}`, Buffer.from('x'), 'text/html')).status, 400);
+  assert.equal((await A.upload(`/iou-files?ious=${i1}`, Buffer.alloc(0), 'image/jpeg')).status, 400);
+  assert.equal((await B.upload(`/iou-files?ious=${i1}`, jpg, 'image/jpeg')).status, 400);
+  assert.equal((await B.raw(`/iou-files/${r1.file.id}`)).status, 404);
+  assert.equal(await (await A.raw(`/iou-files/${r1.file.id}`)).text(), pdf.toString());
+
+  // Tick two items paid together with one slip for both.
+  const pay = await A.post('/iou-pay', { ids: [i1, i2], date: '2026-12-28' });
+  assert.equal(pay.ious.length, 2);
+  const p2 = pay.ious.find((o) => o.id === i2);
+  assert.equal(p2.repaid.at(-1).amount, 400);
+  assert.equal(p2.repaid.at(-1).payId, pay.payId);
+  assert.equal((await B.post('/iou-pay', { ids: [i3] })).status, 400);
+  const slip = await A.upload(`/iou-files?ious=${i1},${i2}&kind=slip&name=slip.jpg`, jpg, 'image/jpeg');
+  assert.deepEqual(slip.file.iouIds.sort(), [i1, i2].sort());
+  // The app still keeps payId when it saves the row again.
+  const again = await A.put(`/ious/${i2}`, p2);
+  assert.equal(again.iou.repaid.at(-1).payId, pay.payId);
+
+  const s = (await A.post('/iou-shares', { person: 'Nan' })).share;
+  const p = await pub(s.token, '?preview=1');
+  assert.equal(p.total, 70);
+  assert.deepEqual(p.items.map((x) => x.id), [i3]);
+  const hotel = p.done.find((x) => x.id === i1);
+  assert.deepEqual(hotel.files.map((f) => f.name), ['ใบเสร็จ โรงแรม.pdf', 'slip.jpg']);
+  assert.equal(hotel.files[1].shared, true);
+  const dl = await fetch(`${API}/api/iou-public/${s.token}/files/${r1.file.id}?dl=1`);
+  assert.equal(dl.status, 200);
+  assert.match(dl.headers.get('content-disposition'), /^attachment;/);
+  assert.equal(await dl.text(), pdf.toString());
+  // Another person's file, or a file id with someone else's token, is not found.
+  const other = await A.upload(`/iou-files?ious=${iX}`, jpg, 'image/jpeg');
+  assert.equal((await fetch(`${API}/api/iou-public/${s.token}/files/${other.file.id}`)).status, 404);
+
+  // Removing a receipt takes it off the link.
+  await A.del(`/iou-files/${r1.file.id}`);
+  assert.equal((await fetch(`${API}/api/iou-public/${s.token}/files/${r1.file.id}`)).status, 404);
+  assert.equal((await A.get('/iou-files')).files.length, 2);
 });
