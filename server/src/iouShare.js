@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 import express from 'express';
 import { pool, asUser } from './db.js';
 import { requireUser, rateLimit } from './auth.js';
+import { sendFile } from './iouFiles.js';
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status, expose: true });
@@ -66,6 +67,7 @@ export function publicView(owner, share, rows, today = new Date().toISOString().
     const l = left(o);
     const cd = cardDates(o.date, o.card);
     const item = {
+      id: o.id,
       note: o.note || (o.kind === 'advance' ? 'สำรองจ่าย' : 'ยืมเงิน'), kind: o.kind, date: o.date,
       amount: Number(o.amount), left: l, paid: Math.round((Number(o.amount) - l) * 100) / 100,
     };
@@ -77,7 +79,7 @@ export function publicView(owner, share, rows, today = new Date().toISOString().
     else {
       const at = lastPaid(o);
       // Paid off in the last 60 days, so they can see it went through.
-      if (at && (Date.parse(today) - Date.parse(at)) / 864e5 <= 60) done.push({ note: item.note, date: o.date, amount: item.amount, paidOn: at });
+      if (at && (Date.parse(today) - Date.parse(at)) / 864e5 <= 60) done.push({ id: o.id, note: item.note, date: o.date, amount: item.amount, paidOn: at });
     }
   }
   items.sort((a, b) => (a.payBy || '9999').localeCompare(b.payBy || '9999') || a.date.localeCompare(b.date));
@@ -135,7 +137,7 @@ publicIouRouter.get('/:token', rateLimit(120, 60 * 60000), wrap(async (req, res)
   const owner = (await pool.query('select display_name, nickname from users where id = $1', [share.owner_id])).rows[0];
   if (!owner) throw bad('not_found', 404);
   const rows = (await pool.query(
-    "select kind, amount, date, due, note, repaid, card from ious where owner_id = $1 and dir = 'owed' and lower(btrim(person)) = $2 order by date, created_at",
+    "select id, kind, amount, date, due, note, repaid, card from ious where owner_id = $1 and dir = 'owed' and lower(btrim(person)) = $2 order by date, created_at",
     [share.owner_id, share.person_key])).rows;
   // The owner's own preview (from the app) does not count as a view.
   if (req.query.preview !== '1') await pool.query('update iou_shares set views = views + 1, viewed_at = now() where id = $1', [share.id]);
@@ -146,7 +148,34 @@ publicIouRouter.get('/:token', rateLimit(120, 60 * 60000), wrap(async (req, res)
     const icons = cardIcons(rows, (planner && planner.data && planner.data.bills) || [], wallets);
     for (const x of view.items) if (x.card && icons[x.card.name.trim().toLowerCase()]) x.card.icon = icons[x.card.name.trim().toLowerCase()];
   }
+  // Each item's receipts and slips, newest last, so they can download each one.
+  const ids = rows.map((o) => o.id);
+  if (ids.length) {
+    const files = (await pool.query(
+      'select id, iou_ids, kind, name, type, size from iou_files where owner_id = $1 and iou_ids && $2::uuid[] order by created_at',
+      [share.owner_id, ids])).rows;
+    for (const x of [...view.items, ...view.done]) {
+      const fs = files.filter((f) => f.iou_ids.includes(x.id));
+      if (fs.length) x.files = fs.map((f) => ({ id: f.id, kind: f.kind, name: f.name, type: f.type, size: f.size, shared: f.iou_ids.length > 1 }));
+    }
+  }
   res.json(view);
+}));
+
+// GET /api/iou-public/:token/files/:id[?dl=1]: one receipt, only if it belongs to an item
+// of this person's that the page shows.
+publicIouRouter.get('/:token/files/:id', rateLimit(300, 60 * 60000), wrap(async (req, res) => {
+  res.set({ 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer' });
+  const token = String(req.params.token || '');
+  if (!/^[a-zA-Z0-9]{13}$/.test(token) || !/^[0-9a-f-]{36}$/i.test(req.params.id)) throw bad('not_found', 404);
+  const share = (await pool.query('select * from iou_shares where token = $1', [token])).rows[0];
+  if (!share) throw bad('not_found', 404);
+  const f = (await pool.query(
+    `select f.* from iou_files f where f.id = $1 and f.owner_id = $2 and exists (
+       select 1 from ious o where o.id = any(f.iou_ids) and o.owner_id = $2 and o.dir = 'owed' and lower(btrim(o.person)) = $3)`,
+    [req.params.id, share.owner_id, share.person_key])).rows[0];
+  if (!f) throw bad('not_found', 404);
+  await sendFile(res, share.owner_id, f, req.query.dl === '1');
 }));
 
 /* ---------- Owner: /api/iou-shares ---------- */

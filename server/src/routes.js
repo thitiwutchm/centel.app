@@ -534,6 +534,7 @@ function readIou(b) {
   const repaid = (Array.isArray(b.repaid) ? b.repaid : []).slice(0, 200).map((x) => ({
     id: str(x && x.id, 60) || crypto.randomUUID(), date: x && isDate(x.date) ? x.date : b.date, amount: money(x && x.amount),
     ...(x && str(x.txnId, 60) ? { txnId: str(x.txnId, 60) } : {}),
+    ...(x && str(x.payId, 60) ? { payId: str(x.payId, 60) } : {}),
   })).filter((x) => x.amount > 0);
   return {
     dir, kind: b.kind === 'advance' ? 'advance' : 'loan', person, amount, date: b.date,
