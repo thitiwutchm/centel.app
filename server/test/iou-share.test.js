@@ -62,7 +62,8 @@ test('public view: soonest pay-by first, paid-off items kept for 60 days', () =>
   assert.equal(v.items[1].left, 600);
   assert.equal(v.items[1].cut, '2026-12-25');
   assert.equal(v.nextPayBy, '2026-12-20');
-  assert.equal(v.done.length, 1);
+  assert.equal(v.done.length, 2);
+  assert.equal(v.paidTotal, 100);
   assert.equal(v.note, null);
   const w = publicView({ display_name: 'Book' }, { person: 'Nan', note: 'โอนก่อน 30 นะ', note_at: '2026-12-20T03:00:00Z' }, [], '2026-12-20');
   assert.deepEqual(w.note, { text: 'โอนก่อน 30 นะ', at: '2026-12-20T03:00:00Z' });

@@ -59,7 +59,7 @@ const left = (o) => {
 };
 const lastPaid = (o) => (o.repaid || []).reduce((m, x) => (x.date > m ? x.date : m), '');
 
-// What the person sees: their open items, soonest pay-by first, and the last few they paid off.
+// What the person sees: their open items, soonest pay-by first, and what they paid off this past year.
 export function publicView(owner, share, rows, today = new Date().toISOString().slice(0, 10)) {
   const items = [];
   const done = [];
@@ -79,7 +79,8 @@ export function publicView(owner, share, rows, today = new Date().toISOString().
     else {
       const at = lastPaid(o);
       // Paid off in the last 60 days, so they can see it went through.
-      if (at && (Date.parse(today) - Date.parse(at)) / 864e5 <= 60) done.push({ id: o.id, note: item.note, date: o.date, amount: item.amount, paidOn: at });
+      // Paid off in the last year: still listed, under the month it was due, with its receipts.
+      if (at && (Date.parse(today) - Date.parse(at)) / 864e5 <= 365) done.push({ ...item, paidOn: at });
     }
   }
   items.sort((a, b) => (a.payBy || '9999').localeCompare(b.payBy || '9999') || a.date.localeCompare(b.date));
@@ -93,7 +94,8 @@ export function publicView(owner, share, rows, today = new Date().toISOString().
     nextPayBy: payBys[0] || null,
     overdue: items.filter((x) => x.payBy && x.payBy < today).length,
     items,
-    done: done.slice(0, 10),
+    done: done.slice(0, 100),
+    paidTotal: Math.round(done.slice(0, 100).reduce((t, x) => t + x.amount, 0) * 100) / 100,
     promptpay: share.promptpay || null,
     note: share.note ? { text: share.note, at: share.note_at || null } : null,
     today,

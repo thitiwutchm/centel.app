@@ -88,6 +88,22 @@
     .file .fo span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .file .fo small { flex: 0 0 auto; font-size: 11.5px; color: var(--muted); border: 1px solid var(--line); border-radius: 99px; padding: 0 6px; }
     .file .fd { flex: 0 0 auto; padding: 0 14px; color: var(--accent); font-weight: 700; font-size: 16px; border-left: 1px solid var(--line); }
+    .ok { color: var(--ok); }
+    .total.zero { color: var(--ok); }
+    .next.clear small { display: block; font-weight: 500; font-size: 13px; margin-top: 2px; opacity: .85; }
+    .mrow.done .ma { color: var(--ok); }
+    .mrow .mt.ok { color: var(--ok); }
+    .bar { display: flex; }
+    .bar i.ok, .mrow.later .bar i.ok { background: var(--ok); opacity: .75; }
+    .bar i.ok + i { margin-left: 2px; }
+    h3 .tag.ok { background: var(--ok-soft); color: var(--ok); }
+    .row.paid .a { color: var(--ok); font-weight: 600; }
+    .row.paid .n { color: var(--muted); }
+    .row.paid .s .ok { font-weight: 600; }
+    .seg { display: flex; gap: 4px; margin: 26px 0 -10px; padding: 4px; border-radius: 14px; background: var(--card); box-shadow: 0 1px 0 var(--line); position: sticky; top: max(8px, env(safe-area-inset-top)); z-index: 2; }
+    .seg button { flex: 1; border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px; font-weight: 600; padding: 8px 4px; border-radius: 10px; cursor: pointer; }
+    .seg button small { font-size: 12px; font-weight: 500; opacity: .8; }
+    .seg button.on { background: var(--bg); color: var(--ink); }
     .gsum { display: flex; justify-content: space-between; padding: 11px 16px; border-top: 1px solid var(--line); font-size: 14px; font-weight: 600; }
     .qr { margin-top: 26px; background: var(--card); border-radius: 22px; padding: 18px; text-align: center; box-shadow: 0 1px 0 var(--line); }
     .qr h4 { margin: 0 0 4px; font-size: 16px; }
@@ -206,40 +222,57 @@
     function itemRow(x, g) {
       var sub = [(x.kind === 'loan' ? 'ยืม ' : 'จ่ายแทน ') + thDate(x.date)];
       if (x.card && !g.oneCard) sub.push(cardText(x, false));
+      if (x.paidOn) {
+        return '<div class="row paid"><div class="n">' + esc(x.note) + '</div><div class="a">฿' + baht(x.amount) + '</div>'
+          + '<div class="s"><span class="ok">✓ จ่ายแล้ว ' + thDate(x.paidOn) + '</span> · ' + sub.join(' · ') + '</div>' + fileLinks(x) + '</div>';
+      }
       if (x.payBy && g.dates > 1) sub.push('จ่ายภายใน ' + thDate(x.payBy));
       if (x.paid > 0) sub.push('จ่ายแล้ว ฿' + baht(x.paid) + ' จาก ฿' + baht(x.amount));
       return '<div class="row"><div class="n">' + esc(x.note) + '</div><div class="a">฿' + baht(x.left) + '</div>'
         + '<div class="s">' + sub.join(' · ') + '</div>' + fileLinks(x) + '</div>';
     }
 
+    var view = 'all'; // all | open | paid
+    var last;
     function render(d) {
+      last = d;
       today = d.today;
       document.title = 'ยอดค้างจ่ายให้ ' + d.owner.name;
-      // One group per month of the pay-by date, soonest first; no date goes last.
+      var paidN = d.done.length, openN = d.items.length;
+      // One group per month of the pay-by date (paid items too, so they stay where they were),
+      // soonest first; no date goes last.
       var groups = [], byKey = {};
-      d.items.forEach(function (x) {
-        var k = x.payBy ? x.payBy.slice(0, 7) : '';
+      d.items.concat(d.done).forEach(function (x) {
+        var when = x.payBy || (x.paidOn || '');
+        var k = x.payBy ? x.payBy.slice(0, 7) : x.paidOn ? x.paidOn.slice(0, 7) : '';
         var g = byKey[k];
-        if (!g) { g = byKey[k] = { key: k, items: [], sum: 0, payBy: x.payBy || '' }; groups.push(g); }
-        g.items.push(x); g.sum = Math.round((g.sum + x.left) * 100) / 100;
-        if (x.payBy && x.payBy < g.payBy) g.payBy = x.payBy;
+        if (!g) { g = byKey[k] = { key: k, items: [], open: [], paid: [], sum: 0, paidSum: 0, payBy: '' }; groups.push(g); }
+        g.items.push(x);
+        if (x.paidOn) { g.paid.push(x); g.paidSum = Math.round((g.paidSum + x.amount) * 100) / 100; }
+        else {
+          g.open.push(x); g.sum = Math.round((g.sum + x.left) * 100) / 100;
+          if (x.payBy && (!g.payBy || x.payBy < g.payBy)) g.payBy = x.payBy;
+        }
+        if (!g.when || when < g.when) g.when = when;
       });
       groups.sort(function (a, b) { return (a.key || '9999').localeCompare(b.key || '9999'); });
       groups.forEach(function (g) {
         var dates = {}, cards = {};
-        g.items.forEach(function (x) {
-          dates[x.payBy || ''] = 1;
-          cards[x.card ? [x.card.name, x.cut || '', x.cardDue || ''].join('|') : ''] = 1;
-        });
+        g.open.forEach(function (x) { dates[x.payBy || ''] = 1; });
+        g.items.forEach(function (x) { cards[x.card ? [x.card.name, x.cut || '', x.cardDue || ''].join('|') : ''] = 1; });
         g.dates = Object.keys(dates).length;
         g.oneCard = Object.keys(cards).length === 1 && g.items[0].card;
         g.id = 'm' + (g.key || 'none');
+        g.done = !g.open.length;
+        // Open items first (soonest first), then the paid ones (latest paid first).
+        g.items = g.open.concat(g.paid.sort(function (a, b) { return b.paidOn.localeCompare(a.paidOn); }));
       });
-      var max = groups.reduce(function (m, g) { return Math.max(m, g.sum); }, 0) || 1;
-      var first = groups[0];
+      var openGroups = groups.filter(function (g) { return !g.done; });
+      var max = groups.reduce(function (m, g) { return Math.max(m, g.sum + g.paidSum); }, 0) || 1;
+      var first = openGroups[0];
 
       var next = '';
-      if (!d.items.length) next = '<div class="next clear">✓ ไม่มียอดค้างแล้ว ขอบคุณ</div>';
+      if (!openN) next = '<div class="next clear">✓ จ่ายครบทุกรายการแล้ว ขอบคุณ' + (paidN ? '<small>จ่ายแล้ว ฿' + baht(d.paidTotal) + ' · ' + paidN + ' รายการ</small>' : '') + '</div>';
       else if (first && first.payBy) {
         var late = daysTo(first.payBy) < 0;
         next = '<div class="next' + (late ? ' late' : '') + '"><div class="k">' + (late ? 'เลยกำหนดจ่ายแล้ว' : 'ต้องจ่ายรอบนี้') + '</div>'
@@ -249,8 +282,9 @@
       var html = (preview ? '<div class="preview">ตัวอย่างหน้าที่ ' + esc(d.person) + ' เห็น · เปิดดูจากแอปไม่นับเป็นการเปิดดู</div>' : '')
         + '<div class="brand"><img src="/icons/centel-192.png" alt="">Centel · ติดเงิน</div>'
         + '<section class="hero"><div class="hi">ถึง <b>' + esc(d.person) + '</b> · ยอดค้างจ่ายให้ <b>' + esc(d.owner.name) + '</b></div>'
-        + '<div class="total">฿' + baht(d.total) + '</div>'
-        + '<div class="lead">' + (d.items.length ? 'ทั้งหมด ' + d.items.length + ' รายการ' + (groups.length > 1 ? ' · แบ่งจ่าย ' + groups.length + ' เดือน' : '') : 'ทุกรายการจ่ายครบแล้ว') + '</div>'
+        + '<div class="total' + (openN ? '' : ' zero') + '">฿' + baht(d.total) + '</div>'
+        + '<div class="lead">' + (openN ? 'ค้าง ' + openN + ' รายการ' + (openGroups.length > 1 ? ' · แบ่งจ่าย ' + openGroups.length + ' เดือน' : '') : 'ไม่มียอดค้าง')
+        + (openN && paidN ? ' · <span class="ok">✓ จ่ายแล้ว ฿' + baht(d.paidTotal) + '</span>' : '') + '</div>'
         + next + '</section>';
       if (d.note && d.note.text) {
         var at = d.note.at ? new Date(d.note.at) : null;
@@ -259,38 +293,60 @@
       }
 
       if (groups.length) {
-        html += '<div class="sec">ยอดต้องจ่ายแต่ละเดือน</div><div class="months">' + groups.map(function (g, i) {
+        html += '<div class="sec">ยอดแต่ละเดือน</div><div class="months">' + groups.map(function (g) {
+          var name = g.key ? monthName(g.key) : 'ไม่ได้กำหนดวัน';
+          if (g.done) {
+            return '<a class="mrow done" href="#' + g.id + '"><div class="mn">' + name + '</div><div class="ma">฿' + baht(g.paidSum) + '</div>'
+              + '<div class="ms">' + g.paid.length + ' รายการ</div><div class="mt ok">✓ จ่ายครบแล้ว</div>'
+              + '<div class="bar"><i class="ok" style="width:100%"></i></div></a>';
+          }
           var t = g.payBy ? '<div class="mt' + tagClass(g.payBy) + '">' + inDays(g.payBy) + '</div>' : '<div></div>';
-          return '<a class="mrow' + (i ? ' later' : '') + '" href="#' + g.id + '"><div class="mn">' + (g.key ? monthName(g.key) : 'ไม่ได้กำหนดวัน') + '</div><div class="ma">฿' + baht(g.sum) + '</div>'
-            + '<div class="ms">' + (g.payBy ? 'จ่ายภายใน ' + thDate(g.payBy) + ' · ' : '') + g.items.length + ' รายการ</div>' + t
-            + '<div class="bar"><i style="width:' + Math.max(3, Math.round(g.sum / max * 100)) + '%"></i></div></a>';
+          var all = g.sum + g.paidSum;
+          return '<a class="mrow' + (g === first ? '' : ' later') + '" href="#' + g.id + '"><div class="mn">' + name + '</div><div class="ma">฿' + baht(g.sum) + '</div>'
+            + '<div class="ms">' + (g.payBy ? 'จ่ายภายใน ' + thDate(g.payBy) + ' · ' : '') + g.open.length + ' รายการ'
+            + (g.paid.length ? ' · <span class="ok">จ่ายแล้ว ฿' + baht(g.paidSum) + '</span>' : '') + '</div>' + t
+            + '<div class="bar"><i class="ok" style="width:' + Math.round(g.paidSum / max * 100) + '%"></i><i style="width:' + Math.max(3, Math.round(g.sum / max * 100)) + '%"></i></div></a>';
         }).join('') + '</div>';
       }
 
+      if (paidN && openN) {
+        html += '<div class="seg" role="tablist">'
+          + [['all', 'ทั้งหมด', openN + paidN], ['open', 'ค้างจ่าย', openN], ['paid', 'จ่ายแล้ว', paidN]].map(function (t) {
+            return '<button type="button" role="tab" data-view="' + t[0] + '" class="' + (view === t[0] ? 'on' : '') + '" aria-selected="' + (view === t[0]) + '">' + t[1] + ' <small>' + t[2] + '</small></button>';
+          }).join('') + '</div>';
+      }
+      var v = paidN && openN ? view : 'all';
       groups.forEach(function (g) {
-        var tag = g.payBy ? '<span class="tag' + tagClass(g.payBy) + '">' + (g.dates > 1 ? 'เริ่ม ' : 'ภายใน ') + thDate(g.payBy) + ' · ' + inDays(g.payBy) + '</span>' : '';
-        html += '<h3 id="' + g.id + '"><span>' + (g.key ? monthName(g.key) : 'ไม่ได้กำหนดวัน') + '</span>' + tag + '</h3><div class="card">'
+        var list = v === 'open' ? g.open : v === 'paid' ? g.paid : g.items;
+        if (!list.length) return;
+        var tag = g.done ? '<span class="tag ok">✓ จ่ายครบแล้ว</span>'
+          : g.payBy ? '<span class="tag' + tagClass(g.payBy) + '">' + (g.dates > 1 ? 'เริ่ม ' : 'ภายใน ') + thDate(g.payBy) + ' · ' + inDays(g.payBy) + '</span>' : '';
+        var sumRow = '';
+        if (list.length > 1 || (v === 'all' && g.paid.length && g.open.length)) {
+          sumRow = '<div class="gsum">' + (v === 'paid' || g.done ? '<span>จ่ายแล้ว ' + list.length + ' รายการ</span><span class="ok">✓ ฿' + baht(g.paidSum) + '</span>'
+            : v === 'open' || !g.paid.length ? '<span>รวม ' + list.length + ' รายการ</span><span>฿' + baht(g.sum) + '</span>'
+            : '<span>ค้าง ฿' + baht(g.sum) + '</span><span class="ok">จ่ายแล้ว ฿' + baht(g.paidSum) + '</span>') + '</div>';
+        }
+        html += '<h3 id="' + g.id + '"><span>' + (g.key ? monthName(g.key) : 'ไม่ได้กำหนดวัน') + '</span>' + tag + '</h3><div class="card' + (g.done ? ' alldone' : '') + '">'
           + (g.oneCard ? '<div class="cardhead">' + cardText(g.items[0], true) + '</div>' : '')
-          + g.items.map(function (x) { return itemRow(x, g); }).join('')
-          + (g.items.length > 1 ? '<div class="gsum"><span>รวม ' + g.items.length + ' รายการ</span><span>฿' + baht(g.sum) + '</span></div>' : '')
-          + '</div>';
+          + list.map(function (x) { return itemRow(x, g); }).join('')
+          + sumRow + '</div>';
       });
       if (d.promptpay && d.total > 0) {
         html += '<section class="qr" id="qr"><h4>โอนคืนด้วยพร้อมเพย์</h4><div class="s">สแกนด้วยแอปธนาคาร ยอดจะใส่ให้อัตโนมัติ</div>'
-          + (groups.length > 1 ? '<div class="chips">' + '<button class="chip on" data-amt="' + d.total + '">ทั้งหมด ฿' + baht(d.total) + '</button>'
-            + groups.filter(function (g) { return g.key; }).map(function (g) { return '<button class="chip" data-amt="' + g.sum + '">' + monthName(g.key).replace(/ \d+$/, '') + ' ฿' + baht(g.sum) + '</button>'; }).join('') + '</div>' : '')
+          + (openGroups.length > 1 ? '<div class="chips">' + '<button class="chip on" data-amt="' + d.total + '">ทั้งหมด ฿' + baht(d.total) + '</button>'
+            + openGroups.filter(function (g) { return g.key; }).map(function (g) { return '<button class="chip" data-amt="' + g.sum + '">' + monthName(g.key).replace(/ \d+$/, '') + ' ฿' + baht(g.sum) + '</button>'; }).join('') + '</div>' : '')
           + '<div class="qrbox"><img class="pp" src="/account/img/promptpay.png" alt="PromptPay"><div id="qrcode"></div></div>'
           + '<div class="qramt" id="qramt"></div><div class="ppid">พร้อมเพย์ ' + esc(ppFmt(d.promptpay)) + '<button type="button" id="ppcopy">คัดลอก</button></div></section>';
-      }
-      if (d.done.length) {
-        html += '<details' + (d.done.some(function (x) { return x.files && x.files.length; }) ? ' open' : '') + '><summary>จ่ายครบแล้ว (' + d.done.length + ')</summary><div class="card done">' + d.done.map(function (x) {
-          return '<div class="row"><div class="n">' + esc(x.note) + '</div><div class="a">✓ ฿' + baht(x.amount) + '</div><div class="s">จ่ายครบเมื่อ ' + thDate(x.paidOn) + '</div>' + fileLinks(x) + '</div>';
-        }).join('') + '</div></details>';
       }
       html += '<div class="foot">ข้อมูลจาก ' + esc(d.owner.name) + ' อัปเดตทุกครั้งที่เปิดหน้านี้<br>หน้านี้แสดงเฉพาะรายการของคุณ · <a href="/" rel="noopener">Centel</a></div>';
       $app.innerHTML = html;
 
-      $app.addEventListener('click', function (e) { if (e.target.closest('a')) return; var r = e.target.closest('.row'); if (r) r.classList.toggle('open'); });
+      if (!$app.dataset.on) $app.addEventListener('click', function (e) {
+        var vb = e.target.closest('[data-view]');
+        if (vb) { view = vb.dataset.view; var y = window.scrollY; render(last); window.scrollTo(0, y); return; }
+        if (e.target.closest('a')) return; var r = e.target.closest('.row'); if (r) r.classList.toggle('open'); });
+      $app.dataset.on = '1';
       var qr = document.getElementById('qr');
       if (qr) {
         var draw = function (amt) {
