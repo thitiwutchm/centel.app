@@ -69,8 +69,13 @@ test('public view: soonest pay-by first, paid-off items kept for 60 days', () =>
   const y = publicView({ display_name: 'Book' }, { person: 'Nan' }, [
     { kind: 'advance', amount: 545.5, date: '2026-12-28', note: 'KFC', repaid: [], fx: { cur: 'CNY', amt: 110.9, rate: 4.8, fee: 2.5 } },
   ], '2026-12-28');
-  assert.deepEqual(y.items[0].fx, { cur: 'CNY', amt: 110.9 });
+  assert.deepEqual(y.items[0].fx, { cur: 'CNY', amt: 110.9, left: 110.9, rate: 4.8, fee: 2.5 });
   assert.equal(y.items[0].left, 545.5);
+  // Half paid back in baht: half the yuan is left too.
+  const h = publicView({ display_name: 'Book' }, { person: 'Nan' }, [
+    { kind: 'advance', amount: 200, date: '2026-12-28', note: 'DiDi', repaid: [{ amount: 100, date: '2026-12-28' }], fx: { cur: 'CNY', amt: 38.9, rate: 5, date: '2026-12-26' } },
+  ], '2026-12-28');
+  assert.deepEqual(h.items[0].fx, { cur: 'CNY', amt: 38.9, left: 19.45, rate: 5, date: '2026-12-26' });
   const w = publicView({ display_name: 'Book' }, { person: 'Nan', note: 'โอนก่อน 30 นะ', note_at: '2026-12-20T03:00:00Z' }, [], '2026-12-20');
   assert.deepEqual(w.note, { text: 'โอนก่อน 30 นะ', at: '2026-12-20T03:00:00Z' });
   assert.equal(cleanNote('  a\n\n\n\nb  '), 'a\n\nb');
