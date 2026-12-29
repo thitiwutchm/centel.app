@@ -789,6 +789,7 @@ async function iouShareSheet(person, opts = {}) {
         <button type="button" class="btn ghost" id="shView">ดูหน้า</button>
       </div>
     </div>
+    <div id="shRounds"></div>
     ${preview}
     <div class="section-row"><span>ตั้งค่าลิงก์</span></div>
     ${fields(sh)}
@@ -812,6 +813,7 @@ async function iouShareSheet(person, opts = {}) {
     try { await navigator.clipboard.writeText(url); toast('คัดลอกลิงก์แล้ว'); } catch (e) { prompt('คัดลอกลิงก์', url); }
   });
   $('#shView').addEventListener('click', () => window.open(`${url}#preview`, '_blank', 'noopener'));
+  iouPaintRounds(person, sh, opts);
   $('#shSave').addEventListener('click', () => { const b = readFields(); if (b) save(b, 'บันทึกแล้ว'); });
   $('#shNew').addEventListener('click', async () => {
     if (!(await glassConfirm({ title: 'เปลี่ยนเป็นลิงก์ใหม่?', text: 'ลิงก์เดิมที่ส่งไปแล้วจะเปิดไม่ได้ทันที ต้องส่งลิงก์ใหม่ให้อีกครั้ง', ok: 'เปลี่ยนลิงก์' }))) return;
@@ -825,6 +827,162 @@ async function iouShareSheet(person, opts = {}) {
       iouShares = (iouShares || []).filter((x) => x.id !== sh.id);
       toast('ปิดลิงก์แล้ว');
       iouShareSheet(person, opts);
+    } catch (e) { toast(cloudErr(e)); }
+  });
+}
+
+/* ---------- Collection rounds (server/migrations/056_iou_rounds.sql) ----------
+   On a person's link I close a round (ปิดรอบเรียกเก็บ): what they owe me that is not in a round
+   yet becomes one statement with a number, a reference like NAN-03, a pay-by date and a note.
+   Each round has its own page under their link (/r/<no>) that they keep for their own books.
+   The round keeps the amounts as billed; paid or not comes from the items (ติ๊กจ่าย as usual). */
+const IOU_ROUND_ST = { open: 'รอชำระ', partial: 'จ่ายบางส่วน', paid: '✓ จ่ายครบแล้ว', void: 'ยกเลิกแล้ว' };
+const iouRoundUrl = (sh, r) => `${iouShareUrl(sh)}/r/${r.no}`;
+const iouRoundTag = (r) => (r.overdue ? '<span class="iou-rst late">เลยกำหนด</span>' : `<span class="iou-rst ${r.status}">${IOU_ROUND_ST[r.status] || ''}</span>`);
+const iouBack = (id) => `<button class="close-x" id="${id}" aria-label="กลับ"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>`;
+
+async function iouLoadRounds(person) {
+  return (await api('GET', `/iou-rounds?person=${encodeURIComponent(person)}`)).rounds || [];
+}
+// Items they still owe me that are not in a (not cancelled) round yet.
+function iouUnbilled(person, rounds) {
+  const billed = new Set();
+  rounds.filter((r) => r.status !== 'void').forEach((r) => r.items.forEach((x) => billed.add(x.id)));
+  return iouShareSummary(person).items.filter((o) => !billed.has(o.id));
+}
+
+async function iouPaintRounds(person, sh, opts) {
+  let rounds;
+  try { rounds = await iouLoadRounds(person); } catch (e) { rounds = null; }
+  const box = $('#shRounds');
+  if (!box) return;
+  if (!rounds) { box.innerHTML = ''; return; }
+  const unb = iouUnbilled(person, rounds);
+  const unbTotal = Math.round(unb.reduce((t, o) => t + iouLeft(o), 0) * 100) / 100;
+  const shown = rounds.filter((r) => r.status !== 'void');
+  box.innerHTML = `
+    <div class="section-row"><span>รอบเรียกเก็บ</span>${unb.length ? `<button type="button" class="iou-share-btn" id="rdNew">＋ ปิดรอบ ${baht(unbTotal)}</button>` : ''}</div>
+    ${shown.length ? `<div class="card list-card">${shown.map((r) => `
+      <button type="button" class="item iou-round-row" data-round="${r.no}">
+        <div class="ico round iou-ico owed">🧾</div>
+        <div class="main"><div class="name">รอบ ${r.no} <small class="iou-ref" translate="no">${esc(r.ref)}</small></div>
+          <div class="sub">ปิดรอบ ${thDate(r.closedOn)} · ${r.count} รายการ${r.status === 'paid' ? '' : r.due ? ` · จ่ายภายใน ${thDate(r.due)}` : ''}</div></div>
+        <div class="right"><div class="amt">${masked(baht(r.status === 'paid' ? r.total : r.left))}</div>${iouRoundTag(r)}</div>
+      </button>`).join('')}</div>` : ''}
+    <p class="hint">${shown.length ? '' : 'ยังไม่มีรอบ · '}กด “ปิดรอบ” เพื่อรวมรายการที่ค้างตอนนี้เป็นใบแจ้งยอดหนึ่งรอบ มีเลขอ้างอิงและวันครบกำหนดของตัวเอง ${esc(person)} เปิดดูแต่ละรอบ ดาวน์โหลด Excel หรือพิมพ์เก็บไว้ลงบัญชีของเขาได้${unb.length && shown.length ? ` · ยังไม่เข้ารอบ ${unb.length} รายการ` : ''}</p>`;
+  const nb = $('#rdNew');
+  if (nb) nb.addEventListener('click', () => iouRoundNewSheet(person, sh, unb, opts));
+  box.addEventListener('click', (e) => {
+    const row = e.target.closest('[data-round]');
+    const r = row && rounds.find((x) => x.no === Number(row.dataset.round));
+    if (r) iouRoundSheet(person, sh, r, opts);
+  });
+}
+
+function iouRoundNewSheet(person, sh, items, opts) {
+  const sel = new Set(items.map((o) => o.id));
+  const back = () => iouShareSheet(person, opts);
+  const firstPayBy = () => items.filter((o) => sel.has(o.id)).map(iouPayBy).filter(Boolean).sort()[0] || '';
+  openSheet(`
+    <div class="sheet-head">${iouBack('rnBack')}<h2>ปิดรอบเรียกเก็บ</h2><span class="sheet-head-pad"></span></div>
+    <div class="iou-pay-total" id="rnTotal"></div>
+    <button type="button" class="link-btn iou-pick-all" id="rnAll"></button>
+    <div class="card list-card" id="rnList"></div>
+    <div class="form tx-rows">
+      <div class="tr tr-date"><div class="tr-ico">${svgIcon('cal')}</div>
+        <div class="tr-body"><label for="rnDue">จ่ายภายใน</label><span style="flex:1"></span><input type="date" id="rnDue" value="${firstPayBy()}"></div></div>
+      <div class="tr"><div class="tr-ico">💬</div>
+        <div class="tr-body"><textarea id="rnNote" rows="2" maxlength="500" placeholder="ข้อความในใบรอบนี้ (ไม่ใส่ก็ได้)" aria-label="ข้อความในรอบนี้"></textarea></div></div>
+    </div>
+    <p class="hint">ยอดในใบจะล็อกตามวันนี้ รายการที่เพิ่มทีหลังจะไปอยู่รอบถัดไป ติ๊กจ่ายได้ตามเดิม สถานะของรอบจะเปลี่ยนเอง</p>
+    <div class="save-bar"><button type="button" class="save-pill" id="rnSave"></button></div>`);
+  const paint = () => {
+    const picked = items.filter((o) => sel.has(o.id));
+    const total = Math.round(picked.reduce((t, o) => t + iouLeft(o), 0) * 100) / 100;
+    $('#rnTotal').innerHTML = `<span translate="no">${esc(person)}</span> รอบนี้<b>${baht(total)}</b>`;
+    $('#rnList').innerHTML = items.map((o) => iouRow(o, sel)).join('');
+    $('#rnAll').textContent = picked.length === items.length ? 'ไม่เลือกทั้งหมด' : 'เลือกทั้งหมด';
+    $('#rnSave').textContent = picked.length ? `ปิดรอบ ${picked.length} รายการ · ${baht(total)}` : 'เลือกรายการในรอบนี้';
+    $('#rnSave').disabled = !picked.length;
+  };
+  paint();
+  $('#rnBack').addEventListener('click', back);
+  $('#rnAll').addEventListener('click', () => { if (sel.size === items.length) sel.clear(); else items.forEach((o) => sel.add(o.id)); paint(); });
+  $('#rnList').addEventListener('click', (e) => {
+    const r = e.target.closest('.iou-item.pickable');
+    if (!r) return;
+    if (sel.has(r.dataset.iou)) sel.delete(r.dataset.iou); else sel.add(r.dataset.iou);
+    paint();
+  });
+  $('#rnSave').addEventListener('click', async (e) => {
+    const btn = e.target;
+    if (!sel.size) return;
+    btn.disabled = true;
+    try {
+      await cloud.queue;
+      const r = (await api('POST', '/iou-rounds', { person, ids: [...sel], due: $('#rnDue').value || undefined, note: $('#rnNote').value })).round;
+      toast(`ปิดรอบ ${r.no} แล้ว · ${r.ref}`);
+      iouRoundSheet(person, sh, r, opts, true);
+    } catch (err) { btn.disabled = false; toast(err && err.message === 'no_items' ? 'รายการเหล่านี้อยู่ในรอบอื่นแล้ว' : cloudErr(err)); }
+  });
+}
+
+function iouRoundSheet(person, sh, r, opts, fresh) {
+  const url = iouRoundUrl(sh, r);
+  const back = () => iouShareSheet(person, opts);
+  const voided = r.status === 'void';
+  openSheet(`
+    <div class="sheet-head">${iouBack('rdBack')}<h2>รอบ ${r.no} · <span translate="no">${esc(person)}</span></h2><span class="sheet-head-pad"></span></div>
+    <div class="card iou-link-card">
+      <div class="iou-round-top"><b class="iou-ref big" translate="no">${esc(r.ref)}</b>${iouRoundTag(r)}</div>
+      <div class="iou-pay-total"><span>${r.status === 'paid' ? 'ยอดรอบนี้' : r.paid > 0 ? `คงค้าง (จาก ${baht(r.total)})` : 'ยอดรอบนี้'}</span><b>${baht(r.status === 'paid' ? r.total : r.left)}</b></div>
+      <div class="muted small">ปิดรอบ ${thDate(r.closedOn)} · ${r.count} รายการ${r.paid > 0 && r.status !== 'paid' ? ` · จ่ายแล้ว ${baht(r.paid)}` : ''}</div>
+      ${voided ? '' : `<div class="iou-link-url" translate="no">${esc(url.replace(/^https?:\/\//, ''))}</div>
+      <div class="iou-link-btns">
+        <button type="button" class="btn" id="rdSend">ส่งลิงก์รอบนี้</button>
+        <button type="button" class="btn ghost" id="rdCopy">คัดลอก</button>
+        <button type="button" class="btn ghost" id="rdView">ดูหน้า</button>
+      </div>`}
+    </div>
+    ${fresh ? `<p class="hint">✓ ปิดรอบแล้ว ส่งลิงก์นี้ให้ ${esc(person)} ได้เลย</p>` : ''}
+    <div class="card list-card">${r.items.map((x) => `<div class="item${x.left > 0 ? '' : ' iou-item done'}"><div class="main"><div class="name">${esc(x.note)}</div>
+      <div class="sub">${thDate(x.date)}${x.removed ? ' · ลบแล้ว' : x.left > 0 ? (x.paid > 0 ? ` · จ่ายแล้ว ${baht(x.paid)}` : '') : ` · ✓ จ่ายแล้ว${x.paidOn ? ` ${thDate(x.paidOn)}` : ''}`}</div></div>
+      <div class="right"><div class="amt">${baht(x.amount)}</div></div></div>`).join('')}</div>
+    ${voided ? '' : `
+    <div class="form tx-rows">
+      <div class="tr tr-date"><div class="tr-ico">${svgIcon('cal')}</div>
+        <div class="tr-body"><label for="rdDue">จ่ายภายใน</label><span style="flex:1"></span><input type="date" id="rdDue" value="${esc(r.due || '')}"></div></div>
+      <div class="tr"><div class="tr-ico">💬</div>
+        <div class="tr-body"><textarea id="rdNote" rows="2" maxlength="500" placeholder="ข้อความในใบรอบนี้ (ไม่ใส่ก็ได้)" aria-label="ข้อความในรอบนี้">${esc(r.note || '')}</textarea></div></div>
+    </div>
+    <button class="btn ghost" id="rdSave">บันทึกวันที่และข้อความ</button>
+    <button class="btn danger" id="rdVoid">ยกเลิกรอบนี้</button>`}`);
+  $('#rdBack').addEventListener('click', back);
+  if (voided) return;
+  const message = () => `${person} ใบแจ้งยอดรอบ ${r.no} (${r.ref}) ${baht(r.status === 'paid' ? r.total : r.left)}${r.due && r.status !== 'paid' ? ` · จ่ายภายใน ${thDate(r.due)}` : ''}\n${url}`;
+  $('#rdSend').addEventListener('click', async () => {
+    try {
+      if (navigator.share) await navigator.share({ text: message() });
+      else { await navigator.clipboard.writeText(message()); toast('คัดลอกข้อความพร้อมลิงก์แล้ว'); }
+    } catch (e) { /* cancelled */ }
+  });
+  $('#rdCopy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(url); toast('คัดลอกลิงก์แล้ว'); } catch (e) { prompt('คัดลอกลิงก์', url); }
+  });
+  $('#rdView').addEventListener('click', () => window.open(`${url}#preview`, '_blank', 'noopener'));
+  $('#rdSave').addEventListener('click', async () => {
+    try {
+      const nr = (await api('PUT', `/iou-rounds/${r.id}`, { due: $('#rdDue').value || '', note: $('#rdNote').value })).round;
+      toast('บันทึกแล้ว');
+      iouRoundSheet(person, sh, nr, opts);
+    } catch (e) { toast(cloudErr(e)); }
+  });
+  $('#rdVoid').addEventListener('click', async () => {
+    if (!(await glassConfirm({ title: `ยกเลิกรอบ ${r.no}?`, text: `หน้าของรอบนี้จะขึ้นว่ายกเลิกแล้ว รายการที่ยังค้างจะกลับไปรอรอบถัดไป เลข ${r.ref} จะไม่ถูกใช้ซ้ำ`, ok: 'ยกเลิกรอบ' }))) return;
+    try {
+      await api('POST', `/iou-rounds/${r.id}/void`);
+      toast(`ยกเลิกรอบ ${r.no} แล้ว`);
+      back();
     } catch (e) { toast(cloudErr(e)); }
   });
 }

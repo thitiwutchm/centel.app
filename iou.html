@@ -141,6 +141,37 @@
     .total small.cur { font-size: 18px; }
     .total.multi { font-size: 30px; }
     .skel { height: 160px; border-radius: 22px; background: var(--card); opacity: .6; }
+    .brand .back { margin-left: auto; color: var(--accent); text-decoration: none; font-weight: 600; }
+    .mrow .mn .ref { font-size: 12px; font-weight: 600; color: var(--muted); margin-left: 4px; letter-spacing: .3px; }
+    .rst { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-weight: 600; white-space: nowrap; }
+    .rst.ok { background: var(--ok-soft); color: var(--ok); }
+    .rst.late { background: var(--bad-soft); color: var(--bad); }
+    .rst.part { background: var(--warn-soft); color: var(--warn); }
+    .rst.void { background: var(--line); color: var(--muted); }
+    .mrow.unb { color: var(--muted); }
+    .mrow.unb .ma { color: var(--muted); font-weight: 600; }
+    a.rtag { color: var(--accent); text-decoration: none; font-weight: 600; }
+    .rtop { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .rno { font-weight: 700; font-size: 15px; }
+    .refchip { font: inherit; font-size: 13px; font-weight: 700; letter-spacing: .5px; border: 1.5px dashed var(--accent); color: var(--accent); background: var(--accent-soft); border-radius: 10px; padding: 3px 10px; cursor: pointer; }
+    .meta { margin: 16px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+    .meta div { min-width: 0; }
+    .meta dt { font-size: 12px; color: var(--muted); }
+    .meta dd { margin: 2px 0 0; font-size: 14.5px; font-weight: 600; }
+    .meta dd.late { color: var(--bad); }
+    .tools { display: flex; gap: 8px; margin-top: 16px; }
+    .tool { flex: 1; text-align: center; border: 0; background: var(--card); color: var(--ink); font: inherit; font-size: 14px; font-weight: 600; padding: 12px 8px; border-radius: 14px; box-shadow: 0 1px 0 var(--line); text-decoration: none; cursor: pointer; }
+    .hint { color: var(--muted); font-size: 12.5px; line-height: 1.55; margin: 10px 4px 0; }
+    .muted { color: var(--muted); }
+    .printhead { display: none; }
+    @media print {
+      :root { --bg: #fff; --card: #fff; --ink: #000; --muted: #555; --line: rgba(0,0,0,.15); }
+      .noprint, .preview { display: none !important; }
+      .printhead { display: block; font-size: 12px; color: #555; margin-bottom: 8px; }
+      .hero, .card, .msg { box-shadow: none; border: 1px solid var(--line); }
+      .wrap { max-width: none; padding: 0; }
+      .row .n { -webkit-line-clamp: unset; display: block; }
+    }
   </style>
 </head>
 <body>
@@ -168,8 +199,12 @@
       return 'เลยมา ' + (-n) + ' วัน';
     };
 
-    var seg = decodeURIComponent(location.pathname.replace(/\/+$/, '').split('/').pop() || '');
+    // /iou/<slug>-<token> is the person's page; /iou/<slug>-<token>/r/<no> one collection round.
+    var parts = location.pathname.replace(/\/+$/, '').split('/').filter(Boolean);
+    var seg = decodeURIComponent(parts[1] || '');
     var token = seg.split('-').pop();
+    var roundNo = parts[2] === 'r' && /^\d{1,4}$/.test(parts[3] || '') ? Number(parts[3]) : 0;
+    var base = '/iou/' + encodeURIComponent(seg).replace(/%2D/gi, '-');
     var preview = location.hash === '#preview';
 
     function crc16(str) {
@@ -278,6 +313,7 @@
       var asFx = x.fx && x.fx.cur === pay;
       if (x.fx) sub.push(asFx ? '≈ ฿' + baht(x.paidOn ? x.amount : x.left) : fxText(x.fx));
       if (x.card && !g.oneCard) sub.push(cardText(x, false));
+      if (x.round) sub.push('<a class="rtag" href="' + base + '/r/' + x.round + '">รอบ ' + x.round + '</a>');
       if (x.paidOn) {
         return '<div class="row paid"><div class="n">' + esc(x.note) + '</div><div class="a">' + one.apply(null, amtOf(x, 'amount')) + '</div>'
           + '<div class="s"><span class="ok">✓ จ่ายแล้ว ' + thDate(x.paidOn) + '</span> · ' + sub.join(' · ') + '</div>' + fileLinks(x) + '</div>';
@@ -286,6 +322,93 @@
       if (x.paid > 0) sub.push('จ่ายแล้ว ' + one.apply(null, amtOf(x, 'paid')) + ' จาก ' + one.apply(null, amtOf(x, 'amount')));
       return '<div class="row"><div class="n">' + esc(x.note) + '</div><div class="a">' + one.apply(null, amtOf(x, 'left')) + '</div>'
         + '<div class="s">' + sub.join(' · ') + '</div>' + fileLinks(x) + '</div>';
+    }
+
+    /* ---------- Collection rounds ----------
+       I close a round in the app (ปิดรอบเรียกเก็บ): what they owed then becomes one statement with
+       a number, a reference like NAN-03 and a pay-by date. The person's page lists the rounds;
+       each opens its own page (/r/<no>) they can keep, print or download for their own books. */
+    var ROUND_TAG = {
+      open: ['รอชำระ', ''], partial: ['จ่ายบางส่วน', ' part'], paid: ['✓ จ่ายครบแล้ว', ' ok'], void: ['ยกเลิกแล้ว', ' void'],
+    };
+    function roundTag(r) {
+      if (r.overdue) return '<span class="rst late">เลยกำหนด</span>';
+      var t = ROUND_TAG[r.status] || ROUND_TAG.open;
+      return '<span class="rst' + t[1] + '">' + t[0] + '</span>';
+    }
+    function roundsList(d) {
+      if (!d.rounds || !d.rounds.length) return '';
+      return '<div class="sec">รอบเรียกเก็บ</div><div class="months rounds">' + d.rounds.map(function (r) {
+        var sub = ['ปิดรอบ ' + thDate(r.closedOn), r.count + ' รายการ'];
+        if (r.status === 'paid' && r.paidOn) sub.push('จ่ายครบ ' + thDate(r.paidOn));
+        else if (r.due) sub.push('จ่ายภายใน ' + thDate(r.due));
+        return '<a class="mrow rrow' + (r.status === 'paid' ? ' done' : '') + '" href="' + base + '/r/' + r.no + '">'
+          + '<div class="mn">รอบ ' + r.no + ' <small class="ref">' + esc(r.ref) + '</small></div>'
+          + '<div class="ma">฿' + baht(r.status === 'paid' ? r.total : r.left) + '</div>'
+          + '<div class="ms">' + sub.join(' · ') + '</div><div class="mt">' + roundTag(r) + '</div></a>';
+      }).join('')
+        + (d.unbilled && d.unbilled.count ? '<div class="mrow later unb"><div class="mn">ยังไม่เข้ารอบ</div><div class="ma">฿' + baht(d.unbilled.total) + '</div>'
+          + '<div class="ms">' + d.unbilled.count + ' รายการ · จะอยู่ในรอบถัดไป</div><div></div></div>' : '')
+        + '</div>';
+    }
+
+    function renderRound(d) {
+      today = d.today;
+      var r = d.round;
+      document.title = 'รอบ ' + r.no + ' · ' + r.ref + ' · ' + d.owner.name;
+      var paid = r.status === 'paid', voided = r.status === 'void';
+      var html = (preview ? '<div class="preview">ตัวอย่างหน้าที่ ' + esc(d.person) + ' เห็น</div>' : '')
+        + '<div class="brand noprint"><img src="/icons/centel-192.png" alt="">Centel · ติดเงิน<a class="back" href="' + base + (preview ? '#preview' : '') + '">ทุกรอบ ›</a></div>'
+        + '<div class="printhead">ใบแจ้งยอดติดเงิน · Centel</div>'
+        + '<section class="hero"><div class="rtop"><span class="rno">ใบแจ้งยอด รอบ ' + r.no + '</span><button type="button" class="refchip" id="refcopy" title="คัดลอกเลขอ้างอิง">' + esc(r.ref) + '</button></div>'
+        + '<div class="hi">ถึง <b>' + esc(d.person) + '</b> · จาก <b>' + esc(d.owner.name) + '</b></div>'
+        + '<div class="total' + (paid ? ' zero' : '') + '">฿' + baht(voided ? r.total : paid ? r.total : r.left) + '</div>'
+        + '<div class="lead">' + (voided ? 'รอบนี้ถูกยกเลิกแล้ว รายการจะไปอยู่ในรอบใหม่'
+          : paid ? '<span class="ok">✓ จ่ายครบแล้ว' + (r.paidOn ? ' ' + thDate(r.paidOn) : '') + '</span>'
+          : (r.paid > 0 ? 'คงค้าง จากยอดรอบนี้ ฿' + baht(r.total) + ' · <span class="ok">จ่ายแล้ว ฿' + baht(r.paid) + '</span>' : 'ยอดรอบนี้ ' + r.count + ' รายการ')) + '</div>'
+        + '<dl class="meta"><div><dt>ปิดรอบ</dt><dd>' + thDate(r.closedOn) + '</dd></div>'
+        + (r.from ? '<div><dt>รายการวันที่</dt><dd>' + thDate(r.from) + (r.to && r.to !== r.from ? ' – ' + thDate(r.to) : '') + '</dd></div>' : '')
+        + (r.due ? '<div><dt>จ่ายภายใน</dt><dd class="' + (r.overdue ? 'late' : '') + '">' + thDate(r.due) + (paid || voided ? '' : ' · ' + inDays(r.due)) + '</dd></div>' : '')
+        + '<div><dt>สถานะ</dt><dd>' + roundTag(r) + '</dd></div></dl></section>';
+      if (r.note) html += '<section class="msg"><div class="from"><span>💬 ข้อความจาก <b>' + esc(d.owner.name) + '</b></span></div><div class="t">' + esc(r.note) + '</div></section>';
+
+      html += '<div class="sec">รายการในรอบนี้</div><div class="card">' + r.items.map(function (x) {
+        var sub = [(x.kind === 'loan' ? 'ยืม ' : 'จ่ายแทน ') + thDate(x.date)];
+        if (x.fx) sub.push(fxText(x.fx));
+        if (x.card) sub.push(cardIco(x.card) + esc(shortCard(x.card.name)) + (x.cut ? ' · ตัดรอบ ' + thDate(x.cut) : ''));
+        var st = x.removed ? '<span class="muted">ยกเลิกรายการนี้แล้ว</span>'
+          : x.paidOn || !(x.left > 0) ? '<span class="ok">✓ จ่ายแล้ว' + (x.paidOn ? ' ' + thDate(x.paidOn) : '') + '</span>'
+          : x.paid > 0 ? 'จ่ายแล้ว ฿' + baht(x.paid) + ' · ค้าง ฿' + baht(x.left) : '';
+        if (st) sub.push(st);
+        return '<div class="row' + (x.removed || !(x.left > 0) ? ' paid' : '') + '"><div class="n">' + esc(x.note) + '</div><div class="a">฿' + baht(x.amount) + '</div>'
+          + '<div class="s">' + sub.join(' · ') + '</div>' + fileLinks(x) + '</div>';
+      }).join('')
+        + '<div class="gsum"><span>ยอดรอบนี้ ' + r.count + ' รายการ</span><span>฿' + baht(r.total) + '</span></div>'
+        + (r.paid > 0 && !paid ? '<div class="gsum"><span class="ok">จ่ายแล้ว</span><span class="ok">฿' + baht(r.paid) + '</span></div><div class="gsum"><span>คงค้าง</span><span>฿' + baht(r.left) + '</span></div>' : '')
+        + '</div>';
+
+      html += '<div class="tools noprint"><a class="tool" href="/api/iou-public/' + token + '/rounds/' + r.no + '.csv" download="' + esc(r.ref) + '.csv">⬇︎ Excel (CSV)</a>'
+        + '<button type="button" class="tool" id="rprint">🖨 พิมพ์ / บันทึก PDF</button></div>'
+        + '<p class="hint noprint">ลิงก์ของรอบนี้ไม่เปลี่ยน เก็บไว้แนบในบัญชีของคุณได้ · เลขอ้างอิง <b>' + esc(r.ref) + '</b> ใช้ใส่บันทึกช่วยจำตอนโอน</p>';
+
+      if (d.promptpay && r.left > 0 && !voided) {
+        html += '<section class="qr noprint" id="qr"><h4>โอนยอดรอบนี้ด้วยพร้อมเพย์</h4><div class="s">สแกนด้วยแอปธนาคาร ยอดจะใส่ให้อัตโนมัติ ใส่ <b>' + esc(r.ref) + '</b> ในบันทึกช่วยจำ</div>'
+          + '<div class="qrbox"><img class="pp" src="/account/img/promptpay.png" alt="PromptPay"><div id="qrcode"></div></div>'
+          + '<div class="qramt">฿' + baht(r.left) + '</div><div class="ppid">พร้อมเพย์ ' + esc(ppFmt(d.promptpay)) + '<button type="button" id="ppcopy">คัดลอก</button></div></section>';
+      }
+      html += '<div class="foot">ใบแจ้งยอดจาก ' + esc(d.owner.name) + ' · ยอดในรอบล็อกไว้ตามวันที่ปิดรอบ สถานะจ่ายอัปเดตทุกครั้งที่เปิด<br><a class="noprint" href="' + base + '">ดูยอดทั้งหมดกับ ' + esc(d.owner.name) + '</a></div>';
+      $app.innerHTML = html;
+      $app.addEventListener('click', function (e) {
+        if (e.target.closest('a')) return;
+        if (e.target.id === 'rprint') { window.print(); return; }
+        if (e.target.id === 'refcopy' && navigator.clipboard) { navigator.clipboard.writeText(r.ref).then(function () { e.target.textContent = 'คัดลอกแล้ว'; setTimeout(function () { e.target.textContent = r.ref; }, 1500); }); return; }
+        if (e.target.id === 'ppcopy' && navigator.clipboard) { navigator.clipboard.writeText(d.promptpay).then(function () { e.target.textContent = 'คัดลอกแล้ว'; }); return; }
+        var row = e.target.closest('.row'); if (row) row.classList.toggle('open');
+      });
+      if (document.getElementById('qr')) {
+        var draw = function () { document.getElementById('qrcode').innerHTML = qrImg(promptPayPayload(d.promptpay, r.left)); };
+        if (window.qrcode) draw(); else window.addEventListener('load', draw);
+      }
     }
 
     var view = 'all'; // all | open | paid
@@ -364,6 +487,8 @@
         var atTxt = at ? thDate(new Date(at.getTime() + 7 * 3600e3).toISOString().slice(0, 10)) : '';
         html += '<section class="msg"><div class="from"><span>💬 ข้อความจาก <b>' + esc(d.owner.name) + '</b></span><span>' + atTxt + '</span></div><div class="t">' + esc(d.note.text) + '</div></section>';
       }
+
+      html += roundsList(d);
 
       if (groups.length) {
         html += '<div class="sec">ยอดแต่ละเดือน</div><div class="months">' + groups.map(function (g) {
@@ -453,15 +578,16 @@
     }
 
     if (!/^[a-zA-Z0-9]{13}$/.test(token)) { fail('ไม่พบลิงก์นี้', 'ลิงก์อาจพิมพ์ไม่ครบ ลองเปิดจากข้อความที่ได้รับอีกครั้ง'); return; }
-    fetch('/api/iou-public/' + token + (preview ? '?preview=1' : ''), { credentials: 'omit', cache: 'no-store' })
+    fetch('/api/iou-public/' + token + (roundNo ? '/rounds/' + roundNo : '') + (preview && !roundNo ? '?preview=1' : ''), { credentials: 'omit', cache: 'no-store' })
       .then(function (r) {
         if (r.status === 404) throw Object.assign(new Error('gone'), { gone: true });
         if (!r.ok) throw new Error('http');
         return r.json();
       })
-      .then(render)
+      .then(roundNo ? renderRound : render)
       .catch(function (e) {
-        if (e.gone) fail('ลิงก์นี้ใช้ไม่ได้แล้ว', 'เจ้าของอาจปิดลิงก์หรือเปลี่ยนลิงก์ใหม่ ขอลิงก์ล่าสุดจากเจ้าของได้เลย');
+        if (e.gone && roundNo) fail('ไม่พบรอบนี้', 'ลิงก์อาจถูกเปลี่ยนใหม่ ขอลิงก์ล่าสุดจากเจ้าของได้เลย');
+        else if (e.gone) fail('ลิงก์นี้ใช้ไม่ได้แล้ว', 'เจ้าของอาจปิดลิงก์หรือเปลี่ยนลิงก์ใหม่ ขอลิงก์ล่าสุดจากเจ้าของได้เลย');
         else fail('เปิดไม่สำเร็จ', 'ลองใหม่อีกครั้งในอีกสักครู่');
       });
   })();

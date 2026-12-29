@@ -2162,3 +2162,14 @@ a.btn { text-decoration: none; text-align: center; box-sizing: border-box; }
 .iou-pay-total { text-align: center; color: var(--muted); margin: 4px 0 14px; }
 .iou-pay-total b { display: block; font-size: 34px; color: var(--text); font-weight: 700; margin-top: 2px; }
 .iou-fileview .iou-pdf { width: min(100vw, 900px); height: 86vh; border: 0; background: #fff; border-radius: 10px; }
+
+/* ติดเงิน collection rounds (iou.js iouPaintRounds) */
+.iou-ref { font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: .3px; margin-left: 4px; }
+.iou-ref.big { font-size: 15px; color: var(--accent); margin: 0; border: 1.5px dashed var(--accent); border-radius: 8px; padding: 2px 8px; }
+.iou-round-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.iou-rst { display: inline-block; margin-top: 3px; font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
+.iou-rst.paid { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
+.iou-rst.partial { background: color-mix(in srgb, #e69600 16%, transparent); color: #c77700; }
+.iou-rst.late { background: color-mix(in srgb, var(--bad) 14%, transparent); color: var(--bad); }
+.iou-rst.void { background: var(--bg); color: var(--muted); }
+.iou-round-row .right { display: flex; flex-direction: column; align-items: flex-end; }
