@@ -15,6 +15,7 @@ import balanceRoutes from './balance.js';
 import investRoutes from './invest.js';
 import { publicIouRouter, iouShareRouter } from './iouShare.js';
 import { iouFilesRouter, iouPayRouter } from './iouFiles.js';
+import { iouRoundRouter, publicRoundRouter } from './iouRounds.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -51,7 +52,9 @@ app.use('/api/balance', loadUser, csrfGuard, balanceRoutes);
 app.use('/api/invest', loadUser, csrfGuard, investRoutes);
 // ติดเงิน: the page a person who owes me opens without signing in, and my links to it.
 app.use('/api/iou-public', publicIouRouter);
+app.use('/api/iou-public', publicRoundRouter);
 app.use('/api/iou-shares', loadUser, csrfGuard, iouShareRouter);
+app.use('/api/iou-rounds', loadUser, csrfGuard, iouRoundRouter);
 // ติดเงิน receipts on items, and ticking several items paid at once.
 app.use('/api/iou-files', loadUser, csrfGuard, iouFilesRouter);
 app.use('/api/iou-pay', loadUser, csrfGuard, iouPayRouter);

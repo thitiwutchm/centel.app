@@ -11,6 +11,7 @@ import express from 'express';
 import { pool, asUser } from './db.js';
 import { requireUser, rateLimit } from './auth.js';
 import { sendFile } from './iouFiles.js';
+import { roundsFor, roundBrief } from './iouRounds.js';
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status, expose: true });
@@ -149,11 +150,20 @@ publicIouRouter.get('/:token', rateLimit(120, 60 * 60000), wrap(async (req, res)
   const owner = (await pool.query('select display_name, nickname from users where id = $1', [share.owner_id])).rows[0];
   if (!owner) throw bad('not_found', 404);
   const rows = (await pool.query(
-    "select id, kind, amount, date, due, note, repaid, card, fx from ious where owner_id = $1 and dir = 'owed' and lower(btrim(person)) = $2 order by date, created_at",
+    "select id, kind, amount, date, due, note, repaid, card, fx, round_id from ious where owner_id = $1 and dir = 'owed' and lower(btrim(person)) = $2 order by date, created_at",
     [share.owner_id, share.person_key])).rows;
   // The owner's own preview (from the app) does not count as a view.
   if (req.query.preview !== '1') await pool.query('update iou_shares set views = views + 1, viewed_at = now() where id = $1', [share.id]);
   const view = publicView(owner, share, rows, bangkokToday());
+  // Collection rounds (migration 056): each round's state, newest first (cancelled ones left
+  // out), which round each item was billed in, and what is not in a round yet.
+  const rounds = (await roundsFor(pool, share.owner_id, share.person_key, view.today)).filter((r) => r.status !== 'void');
+  const noOf = new Map();
+  for (const r of rounds) for (const x of r.items) noOf.set(x.id, r.no);
+  for (const x of [...view.items, ...view.done]) if (noOf.has(x.id)) x.round = noOf.get(x.id);
+  view.rounds = rounds.map(roundBrief);
+  const unbilled = view.items.filter((x) => !x.round);
+  view.unbilled = { count: unbilled.length, total: Math.round(unbilled.reduce((t, x) => t + x.left, 0) * 100) / 100 };
   if (rows.some((o) => o.card)) {
     const planner = (await pool.query('select data from planner where user_id = $1', [share.owner_id])).rows[0];
     const wallets = (await pool.query("select name, icon from wallets where owner_id = $1 and icon is not null", [share.owner_id])).rows;
