@@ -129,6 +129,17 @@
     .foot { margin-top: 28px; text-align: center; color: var(--muted); font-size: 12px; line-height: 1.6; }
     .foot a { color: inherit; }
     .preview { position: sticky; top: 0; z-index: 3; margin: -4px 0 14px; padding: 8px 12px; border-radius: 12px; background: var(--warn-soft); color: var(--warn); font-size: 13px; text-align: center; }
+    .paycur { margin-top: 16px; }
+    .paycur .pk { font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
+    .pseg { display: flex; gap: 6px; }
+    .pseg button { flex: 1; min-width: 0; border: 1.5px solid var(--line); background: var(--bg); color: var(--ink); font: inherit; border-radius: 14px; padding: 9px 10px; cursor: pointer; text-align: left; display: flex; flex-direction: column; gap: 1px; }
+    .pseg button b { font-size: 13.5px; font-weight: 600; }
+    .pseg button span { font-size: 15.5px; font-weight: 700; overflow-wrap: anywhere; }
+    .pseg button.on { border-color: var(--accent); background: var(--accent-soft); }
+    .pseg button.on b { color: var(--accent); }
+    .pnote { font-size: 12.5px; color: var(--muted); margin-top: 7px; line-height: 1.5; }
+    .total small.cur { font-size: 18px; }
+    .total.multi { font-size: 30px; }
     .skel { height: 160px; border-radius: 22px; background: var(--card); opacity: .6; }
   </style>
 </head>
@@ -224,17 +235,56 @@
       var n = Number(f.amt).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
       return esc(n + ' ' + f.cur);
     }
+    // Pay back in baht (as saved, at the day's rate + card fee) or in the slip's own currency.
+    // The friend picks; it only changes what this page shows and the PromptPay amount.
+    var pay = 'THB';
+    try { pay = localStorage.getItem('iouPay:' + token) || 'THB'; } catch (e) { /* private mode */ }
+    var curName = function (c) { try { return new Intl.DisplayNames(['th'], { type: 'currency' }).of(c); } catch (e) { return c; } };
+    var num2 = function (n) { return Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+    var r2 = function (n) { return Math.round(n * 100) / 100; };
+    var fxLeft = function (x) { return x.fx.left != null ? x.fx.left : x.amount ? r2(x.fx.amt * x.left / x.amount) : 0; };
+    // [currency, amount] of an item's amount / left / paid, in the chosen way of paying.
+    function amtOf(x, f, mode) {
+      mode = mode || pay;
+      if (mode !== 'THB' && x.fx && x.fx.cur === mode) {
+        return [mode, f === 'amount' ? x.fx.amt : f === 'paid' ? r2(x.fx.amt - fxLeft(x)) : fxLeft(x)];
+      }
+      return ['THB', x[f]];
+    }
+    var addM = function (m, a) { m[a[0]] = r2((m[a[0]] || 0) + (Number(a[1]) || 0)); return m; };
+    var one = function (c, n) { return c === 'THB' ? '฿' + baht(n) : esc(num2(n) + ' ' + c); };
+    var keysM = function (m) { return Object.keys(m).filter(function (k) { return m[k] > 0; }).sort(function (a, b) { return (a === 'THB') - (b === 'THB') || a.localeCompare(b); }); };
+    var fmtM = function (m) { var k = keysM(m); return k.length ? k.map(function (c) { return one(c, m[c]); }).join(' + ') : '฿0.00'; };
+    var bigM = function (m) {
+      var k = keysM(m);
+      if (k.length === 1 && k[0] !== 'THB') return esc(num2(m[k[0]])) + '<small class="cur"> ' + esc(k[0]) + '</small>';
+      return fmtM(m);
+    };
+    var bahtPart = function (m) { return m.THB || 0; };
+    // "1 CNY = ฿5.12 (เรท ธปท. 26 ธ.ค. + ค่าธรรมเนียม 2.5%)" when every item of that currency used one rate.
+    function rateNote(items, cur) {
+      var xs = items.filter(function (x) { return x.fx && x.fx.cur === cur; });
+      var keys = {};
+      xs.forEach(function (x) { keys[[x.fx.rate || '', x.fx.fee || 0, x.fx.date || ''].join('|')] = 1; });
+      var x = xs[0];
+      if (Object.keys(keys).length !== 1 || !x.fx.rate) return 'แปลง ' + esc(cur) + ' เป็นบาทด้วยเรท ธปท. ของวันที่จ่ายแต่ละรายการ' + (xs.some(function (y) { return y.fx.fee; }) ? ' รวมค่าธรรมเนียมบัตร' : '');
+      var eff = x.fx.rate * (1 + (x.fx.fee || 0) / 100);
+      return '1 ' + esc(cur) + ' = ฿' + eff.toLocaleString('en-US', { maximumFractionDigits: 4 })
+        + ' (เรท ธปท.' + (x.fx.date ? ' ' + thDate(x.fx.date) : '') + (x.fx.fee ? ' + ค่าธรรมเนียมบัตร ' + x.fx.fee + '%' : '') + ')';
+    }
+
     function itemRow(x, g) {
       var sub = [(x.kind === 'loan' ? 'ยืม ' : 'จ่ายแทน ') + thDate(x.date)];
-      if (x.fx) sub.push(fxText(x.fx));
+      var asFx = x.fx && x.fx.cur === pay;
+      if (x.fx) sub.push(asFx ? '≈ ฿' + baht(x.paidOn ? x.amount : x.left) : fxText(x.fx));
       if (x.card && !g.oneCard) sub.push(cardText(x, false));
       if (x.paidOn) {
-        return '<div class="row paid"><div class="n">' + esc(x.note) + '</div><div class="a">฿' + baht(x.amount) + '</div>'
+        return '<div class="row paid"><div class="n">' + esc(x.note) + '</div><div class="a">' + one.apply(null, amtOf(x, 'amount')) + '</div>'
           + '<div class="s"><span class="ok">✓ จ่ายแล้ว ' + thDate(x.paidOn) + '</span> · ' + sub.join(' · ') + '</div>' + fileLinks(x) + '</div>';
       }
       if (x.payBy && g.dates > 1) sub.push('จ่ายภายใน ' + thDate(x.payBy));
-      if (x.paid > 0) sub.push('จ่ายแล้ว ฿' + baht(x.paid) + ' จาก ฿' + baht(x.amount));
-      return '<div class="row"><div class="n">' + esc(x.note) + '</div><div class="a">฿' + baht(x.left) + '</div>'
+      if (x.paid > 0) sub.push('จ่ายแล้ว ' + one.apply(null, amtOf(x, 'paid')) + ' จาก ' + one.apply(null, amtOf(x, 'amount')));
+      return '<div class="row"><div class="n">' + esc(x.note) + '</div><div class="a">' + one.apply(null, amtOf(x, 'left')) + '</div>'
         + '<div class="s">' + sub.join(' · ') + '</div>' + fileLinks(x) + '</div>';
     }
 
@@ -245,6 +295,12 @@
       today = d.today;
       document.title = 'ยอดค้างจ่ายให้ ' + d.owner.name;
       var paidN = d.done.length, openN = d.items.length;
+      var curs = [];
+      d.items.forEach(function (x) { if (x.fx && curs.indexOf(x.fx.cur) < 0) curs.push(x.fx.cur); });
+      if (pay !== 'THB' && curs.indexOf(pay) < 0) pay = 'THB';
+      var totalIn = function (mode) { return d.items.reduce(function (m, x) { return addM(m, amtOf(x, 'left', mode)); }, {}); };
+      var totalM = totalIn(pay);
+      var paidM = d.done.reduce(function (m, x) { return addM(m, amtOf(x, 'amount')); }, {});
       // One group per month of the pay-by date (paid items too, so they stay where they were),
       // soonest first; no date goes last.
       var groups = [], byKey = {};
@@ -252,11 +308,11 @@
         var when = x.payBy || (x.paidOn || '');
         var k = x.payBy ? x.payBy.slice(0, 7) : x.paidOn ? x.paidOn.slice(0, 7) : '';
         var g = byKey[k];
-        if (!g) { g = byKey[k] = { key: k, items: [], open: [], paid: [], sum: 0, paidSum: 0, payBy: '' }; groups.push(g); }
+        if (!g) { g = byKey[k] = { key: k, items: [], open: [], paid: [], sum: 0, paidSum: 0, sumM: {}, paidM: {}, payBy: '' }; groups.push(g); }
         g.items.push(x);
-        if (x.paidOn) { g.paid.push(x); g.paidSum = Math.round((g.paidSum + x.amount) * 100) / 100; }
+        if (x.paidOn) { g.paid.push(x); g.paidSum = Math.round((g.paidSum + x.amount) * 100) / 100; addM(g.paidM, amtOf(x, 'amount')); }
         else {
-          g.open.push(x); g.sum = Math.round((g.sum + x.left) * 100) / 100;
+          g.open.push(x); g.sum = Math.round((g.sum + x.left) * 100) / 100; addM(g.sumM, amtOf(x, 'left'));
           if (x.payBy && (!g.payBy || x.payBy < g.payBy)) g.payBy = x.payBy;
         }
         if (!g.when || when < g.when) g.when = when;
@@ -278,20 +334,31 @@
       var first = openGroups[0];
 
       var next = '';
-      if (!openN) next = '<div class="next clear">✓ จ่ายครบทุกรายการแล้ว ขอบคุณ' + (paidN ? '<small>จ่ายแล้ว ฿' + baht(d.paidTotal) + ' · ' + paidN + ' รายการ</small>' : '') + '</div>';
+      if (!openN) next = '<div class="next clear">✓ จ่ายครบทุกรายการแล้ว ขอบคุณ' + (paidN ? '<small>จ่ายแล้ว ' + fmtM(paidM) + ' · ' + paidN + ' รายการ</small>' : '') + '</div>';
       else if (first && first.payBy) {
         var late = daysTo(first.payBy) < 0;
         next = '<div class="next' + (late ? ' late' : '') + '"><div class="k">' + (late ? 'เลยกำหนดจ่ายแล้ว' : 'ต้องจ่ายรอบนี้') + '</div>'
           + '<div class="d"><b>' + inDays(first.payBy) + '</b>ภายใน ' + thDate(first.payBy) + '</div>'
-          + '<div class="v">฿' + baht(first.sum) + '</div></div>';
+          + '<div class="v">' + fmtM(first.sumM) + '</div></div>';
       }
       var html = (preview ? '<div class="preview">ตัวอย่างหน้าที่ ' + esc(d.person) + ' เห็น · เปิดดูจากแอปไม่นับเป็นการเปิดดู</div>' : '')
         + '<div class="brand"><img src="/icons/centel-192.png" alt="">Centel · ติดเงิน</div>'
         + '<section class="hero"><div class="hi">ถึง <b>' + esc(d.person) + '</b> · ยอดค้างจ่ายให้ <b>' + esc(d.owner.name) + '</b></div>'
-        + '<div class="total' + (openN ? '' : ' zero') + '">฿' + baht(d.total) + '</div>'
+        + '<div class="total' + (openN ? '' : ' zero') + (keysM(totalM).length > 1 ? ' multi' : '') + '">' + bigM(totalM) + '</div>'
         + '<div class="lead">' + (openN ? 'ค้าง ' + openN + ' รายการ' + (openGroups.length > 1 ? ' · แบ่งจ่าย ' + openGroups.length + ' เดือน' : '') : 'ไม่มียอดค้าง')
-        + (openN && paidN ? ' · <span class="ok">✓ จ่ายแล้ว ฿' + baht(d.paidTotal) + '</span>' : '') + '</div>'
-        + next + '</section>';
+        + (openN && paidN ? ' · <span class="ok">✓ จ่ายแล้ว ' + fmtM(paidM) + '</span>' : '') + '</div>'
+        + payChoice() + next + '</section>';
+      function payChoice() {
+        if (!curs.length) return '';
+        var note = pay === 'THB'
+          ? curs.map(function (c) { return rateNote(d.items, c); }).join('<br>')
+          : 'จ่ายเป็น ' + esc(pay) + ' ตามยอดจริงในสลิป ไม่ต้องบวกค่าธรรมเนียม' + (bahtPart(totalM) > 0 ? ' · รายการที่เป็นเงินบาทยังจ่ายเป็นบาท' : '');
+        return '<div class="paycur"><div class="pk">เลือกจ่ายคืนเป็น</div><div class="pseg" role="radiogroup">'
+          + ['THB'].concat(curs).map(function (c) {
+            return '<button type="button" role="radio" data-pay="' + esc(c) + '" class="' + (pay === c ? 'on' : '') + '" aria-checked="' + (pay === c) + '">'
+              + '<b>' + (c === 'THB' ? 'เงินบาท' : esc(curName(c)) + ' (' + esc(c) + ')') + '</b><span>' + fmtM(totalIn(c)) + '</span></button>';
+          }).join('') + '</div><div class="pnote">' + note + '</div></div>';
+      }
       if (d.note && d.note.text) {
         var at = d.note.at ? new Date(d.note.at) : null;
         var atTxt = at ? thDate(new Date(at.getTime() + 7 * 3600e3).toISOString().slice(0, 10)) : '';
@@ -302,15 +369,15 @@
         html += '<div class="sec">ยอดแต่ละเดือน</div><div class="months">' + groups.map(function (g) {
           var name = g.key ? monthName(g.key) : 'ไม่ได้กำหนดวัน';
           if (g.done) {
-            return '<a class="mrow done" href="#' + g.id + '"><div class="mn">' + name + '</div><div class="ma">฿' + baht(g.paidSum) + '</div>'
+            return '<a class="mrow done" href="#' + g.id + '"><div class="mn">' + name + '</div><div class="ma">' + fmtM(g.paidM) + '</div>'
               + '<div class="ms">' + g.paid.length + ' รายการ</div><div class="mt ok">✓ จ่ายครบแล้ว</div>'
               + '<div class="bar"><i class="ok" style="width:100%"></i></div></a>';
           }
           var t = g.payBy ? '<div class="mt' + tagClass(g.payBy) + '">' + inDays(g.payBy) + '</div>' : '<div></div>';
           var all = g.sum + g.paidSum;
-          return '<a class="mrow' + (g === first ? '' : ' later') + '" href="#' + g.id + '"><div class="mn">' + name + '</div><div class="ma">฿' + baht(g.sum) + '</div>'
+          return '<a class="mrow' + (g === first ? '' : ' later') + '" href="#' + g.id + '"><div class="mn">' + name + '</div><div class="ma">' + fmtM(g.sumM) + '</div>'
             + '<div class="ms">' + (g.payBy ? 'จ่ายภายใน ' + thDate(g.payBy) + ' · ' : '') + g.open.length + ' รายการ'
-            + (g.paid.length ? ' · <span class="ok">จ่ายแล้ว ฿' + baht(g.paidSum) + '</span>' : '') + '</div>' + t
+            + (g.paid.length ? ' · <span class="ok">จ่ายแล้ว ' + fmtM(g.paidM) + '</span>' : '') + '</div>' + t
             + '<div class="bar"><i class="ok" style="width:' + Math.round(g.paidSum / max * 100) + '%"></i><i style="width:' + Math.max(3, Math.round(g.sum / max * 100)) + '%"></i></div></a>';
         }).join('') + '</div>';
       }
@@ -329,19 +396,24 @@
           : g.payBy ? '<span class="tag' + tagClass(g.payBy) + '">' + (g.dates > 1 ? 'เริ่ม ' : 'ภายใน ') + thDate(g.payBy) + ' · ' + inDays(g.payBy) + '</span>' : '';
         var sumRow = '';
         if (list.length > 1 || (v === 'all' && g.paid.length && g.open.length)) {
-          sumRow = '<div class="gsum">' + (v === 'paid' || g.done ? '<span>จ่ายแล้ว ' + list.length + ' รายการ</span><span class="ok">✓ ฿' + baht(g.paidSum) + '</span>'
-            : v === 'open' || !g.paid.length ? '<span>รวม ' + list.length + ' รายการ</span><span>฿' + baht(g.sum) + '</span>'
-            : '<span>ค้าง ฿' + baht(g.sum) + '</span><span class="ok">จ่ายแล้ว ฿' + baht(g.paidSum) + '</span>') + '</div>';
+          sumRow = '<div class="gsum">' + (v === 'paid' || g.done ? '<span>จ่ายแล้ว ' + list.length + ' รายการ</span><span class="ok">✓ ' + fmtM(g.paidM) + '</span>'
+            : v === 'open' || !g.paid.length ? '<span>รวม ' + list.length + ' รายการ</span><span>' + fmtM(g.sumM) + '</span>'
+            : '<span>ค้าง ' + fmtM(g.sumM) + '</span><span class="ok">จ่ายแล้ว ' + fmtM(g.paidM) + '</span>') + '</div>';
         }
         html += '<h3 id="' + g.id + '"><span>' + (g.key ? monthName(g.key) : 'ไม่ได้กำหนดวัน') + '</span>' + tag + '</h3><div class="card' + (g.done ? ' alldone' : '') + '">'
           + (g.oneCard ? '<div class="cardhead">' + cardText(g.items[0], true) + '</div>' : '')
           + list.map(function (x) { return itemRow(x, g); }).join('')
           + sumRow + '</div>';
       });
-      if (d.promptpay && d.total > 0) {
-        html += '<section class="qr" id="qr"><h4>โอนคืนด้วยพร้อมเพย์</h4><div class="s">สแกนด้วยแอปธนาคาร ยอดจะใส่ให้อัตโนมัติ</div>'
-          + (openGroups.length > 1 ? '<div class="chips">' + '<button class="chip on" data-amt="' + d.total + '">ทั้งหมด ฿' + baht(d.total) + '</button>'
-            + openGroups.filter(function (g) { return g.key; }).map(function (g) { return '<button class="chip" data-amt="' + g.sum + '">' + monthName(g.key).replace(/ \d+$/, '') + ' ฿' + baht(g.sum) + '</button>'; }).join('') + '</div>' : '')
+      // PromptPay is baht only: in a foreign currency it covers just the baht items, if any.
+      var qrTotal = bahtPart(totalM);
+      var qrGroups = openGroups.filter(function (g) { return g.key && bahtPart(g.sumM) > 0; });
+      if (d.promptpay && d.total > 0 && pay !== 'THB' && !qrTotal) {
+        html += '<section class="qr"><h4>โอนคืนเป็น ' + esc(pay) + '</h4><div class="s">พร้อมเพย์รับเฉพาะเงินบาท ตกลงช่องทางโอน' + esc(curName(pay)) + 'กับ ' + esc(d.owner.name) + ' ได้เลย หรือเลือก “เงินบาท” ด้านบนเพื่อสแกนจ่าย</div></section>';
+      } else if (d.promptpay && qrTotal > 0) {
+        html += '<section class="qr" id="qr"><h4>โอนคืนด้วยพร้อมเพย์</h4><div class="s">' + (pay !== 'THB' ? 'QR นี้เฉพาะรายการที่เป็นเงินบาท ส่วน ' + esc(pay) + ' โอนตามที่ตกลงกัน' : 'สแกนด้วยแอปธนาคาร ยอดจะใส่ให้อัตโนมัติ') + '</div>'
+          + (qrGroups.length > 1 ? '<div class="chips">' + '<button class="chip on" data-amt="' + qrTotal + '">ทั้งหมด ฿' + baht(qrTotal) + '</button>'
+            + qrGroups.map(function (g) { return '<button class="chip" data-amt="' + bahtPart(g.sumM) + '">' + monthName(g.key).replace(/ \d+$/, '') + ' ฿' + baht(bahtPart(g.sumM)) + '</button>'; }).join('') + '</div>' : '')
           + '<div class="qrbox"><img class="pp" src="/account/img/promptpay.png" alt="PromptPay"><div id="qrcode"></div></div>'
           + '<div class="qramt" id="qramt"></div><div class="ppid">พร้อมเพย์ ' + esc(ppFmt(d.promptpay)) + '<button type="button" id="ppcopy">คัดลอก</button></div></section>';
       }
@@ -350,6 +422,12 @@
 
       if (!$app.dataset.on) $app.addEventListener('click', function (e) {
         var vb = e.target.closest('[data-view]');
+        var pb = e.target.closest('[data-pay]');
+        if (pb) {
+          pay = pb.dataset.pay;
+          try { localStorage.setItem('iouPay:' + token, pay); } catch (err) { /* private mode */ }
+          var y0 = window.scrollY; render(last); window.scrollTo(0, y0); return;
+        }
         if (vb) { view = vb.dataset.view; var y = window.scrollY; render(last); window.scrollTo(0, y); return; }
         if (e.target.closest('a')) return; var r = e.target.closest('.row'); if (r) r.classList.toggle('open'); });
       $app.dataset.on = '1';
@@ -359,7 +437,7 @@
           document.getElementById('qrcode').innerHTML = qrImg(promptPayPayload(d.promptpay, amt));
           document.getElementById('qramt').textContent = '฿' + baht(amt);
         };
-        var start = function () { draw(d.total); };
+        var start = function () { draw(qrTotal); };
         if (window.qrcode) start(); else window.addEventListener('load', start);
         qr.addEventListener('click', function (e) {
           var b = e.target.closest('[data-amt]');

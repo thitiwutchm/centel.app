@@ -72,7 +72,15 @@ export function publicView(owner, share, rows, today = new Date().toISOString().
       amount: Number(o.amount), left: l, paid: Math.round((Number(o.amount) - l) * 100) / 100,
     };
     // Entered in another currency: what the slip said, beside the baht it came to.
-    if (o.fx && o.fx.cur && Number(o.fx.amt) > 0) item.fx = { cur: o.fx.cur, amt: Number(o.fx.amt) };
+    // The friend can choose to pay back in that currency instead: the same share of what's left,
+    // plus the day's rate and fee so the page can say how the baht figure was worked out.
+    if (o.fx && o.fx.cur && Number(o.fx.amt) > 0) {
+      const amt = Number(o.fx.amt);
+      item.fx = { cur: o.fx.cur, amt, left: Math.round((Number(o.amount) > 0 ? (amt * l) / Number(o.amount) : 0) * 100) / 100 };
+      if (Number(o.fx.rate) > 0) item.fx.rate = Number(o.fx.rate);
+      if (Number(o.fx.fee) > 0) item.fx.fee = Number(o.fx.fee);
+      if (o.fx.date) item.fx.date = o.fx.date;
+    }
     if (o.card) item.card = { name: o.card.name, cutDay: o.card.cutDay || undefined, dueDay: o.card.dueDay || undefined };
     if (cd) Object.assign(item, cd);
     if (o.due) item.due = o.due;
