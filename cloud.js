@@ -22,6 +22,7 @@ const cloud = {
   profilesMax: 5,
   ids: new Set(),
   queue: Promise.resolve(),
+  pending: 0, // writes sent or waiting to be sent
   fresh: false, // got the server copy at least once since signing in (not just the cached one)
 };
 
@@ -164,6 +165,8 @@ async function cloudRefresh() {
     const first = !cloud.fresh;
     cloud.fresh = true;
     plannerMergeIn(b.user.id, b.planner);
+    // Paid bills missing their expense: add them once this copy is the server's latest.
+    if (!cloud.pending && !planner.sending) syncBillTxns();
     try { localStorage.setItem(CLOUD_KEY, JSON.stringify({ ...b, planner: undefined })); } catch (e) { /* full */ }
     render();
     if (first) setTimeout(billFilesSweep, 1500);
@@ -178,7 +181,9 @@ async function cloudRefresh() {
       // No API on this host (or it is down): stay a local-only app. Signed in, keep the synced copy.
       cloud.available = false;
     }
-    if (ui.tab === 'account') render();
+    // Signed out (this device's own data): same catch-up of paid bills as after a sync.
+    if (!cloud.on && syncBillTxns()) render();
+    else if (ui.tab === 'account') render();
     return null;
   }
 }
@@ -215,13 +220,15 @@ function cloudStart() {
     const cached = JSON.parse(localStorage.getItem(CLOUD_KEY) || 'null');
     if (cached && cached.user) { applyBootstrap(cached); render(); }
   } catch (e) { /* ignore */ }
-  if (location.protocol === 'file:') { cloud.available = false; return; }
+  if (location.protocol === 'file:') { cloud.available = false; syncBillTxns(); return; }
   cloudRefresh();
 }
 
 // Writes run one at a time in order; the screen updates first and the server copy wins after.
 function cloudCall(method, path, body, onError) {
-  const p = cloud.queue.then(() => api(method, path, body)).then((r) => { scheduleRefresh(); return r; }, async (e) => {
+  cloud.pending++;
+  const p = cloud.queue.then(() => api(method, path, body)).then((r) => { cloud.pending--; scheduleRefresh(); return r; }, async (e) => {
+    cloud.pending--;
     if (onError && await onError(e)) return null;
     toast(cloudErr(e));
     scheduleRefresh();
