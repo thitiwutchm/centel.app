@@ -144,7 +144,7 @@ function billDetail(id) {
     .map((n) => `<option value="${n}" ${b.months === n ? 'selected' : ''}>${n} งวด</option>`).join('');
 
   let rows = pick('จ่ายจาก', wal ? `${walletIco(wal, 'wico')}${esc(wal.name)}` : 'ไม่บันทึกเป็นรายการ',
-    `<select data-bset="walletId"><option value="">ไม่บันทึกเป็นรายการ</option>${money.wallets.map((x) => `<option value="${x.id}" ${x.id === w ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>`);
+    `<select data-bset="walletId">${money.wallets.map((x) => `<option value="${x.id}" ${x.id === w ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>`);
   if (b.type === 'once') {
     const d = parseDs(b.onceDate);
     rows += pick('วันที่', `${thShortDate(d)} ${d.getFullYear() + BE}`, `<input type="date" data-bset="onceDate" value="${b.onceDate}">`);

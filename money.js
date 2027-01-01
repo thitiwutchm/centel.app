@@ -430,10 +430,15 @@ function paceCls(spent, amount, pace) {
 
 /* ---------- Bill payments → transactions ---------- */
 
+// Wallet a bill payment is recorded in: the chosen one, else the first ordinary wallet.
+// Every paid bill lands in Transactions (the old "don't record" choice is read as default).
+function billFallbackWallet() {
+  const w = money.wallets.find((x) => !x.excluded && !isPkg(x)) || money.wallets.find((x) => !isPkg(x)) || money.wallets[0];
+  return w ? w.id : '';
+}
 function billPayWallet() {
   const p = money.prefs.billWallet;
-  if (p === '') return '';
-  return walletById(p) ? p : firstWalletId();
+  return p && walletById(p) && !isPkg(walletById(p)) ? p : billFallbackWallet();
 }
 
 function removeBillTxn(billId, ym) {
@@ -442,11 +447,43 @@ function removeBillTxn(billId, ym) {
 
 function recordBillTxn(b, ym, amount, walletId, date = dateStr(new Date()), extra = {}) {
   removeBillTxn(b.id, ym);
-  if (!walletId || !walletById(walletId) || !(amount > 0)) return;
+  if (record(ym, b.id).noTxn) setRecord(ym, b.id, { noTxn: undefined });
+  if (!walletId || !walletById(walletId)) walletId = billWallet(b);
+  if (!walletId || !(amount > 0)) return;
   saveTxn({
     id: newId(), type: 'expense', amount, category: BILL_TX_CAT[b.category] || 'other_exp',
     walletId, date, note: tr(`จ่าย${b.name}`), billId: b.id, billYm: ym, ...extra,
   });
+}
+
+// Bills marked paid whose payment never reached Transactions (paid before a wallet was set,
+// "don't record" picked, or the save to the server failed): add the expense on the day it
+// was paid. Only recent payments, and never one whose expense the person deleted (noTxn).
+function syncBillTxns() {
+  if (!money.wallets.length) return 0;
+  const from = `${addMonths(ymOf(new Date()), -1)}-01`;
+  let added = 0;
+  Object.keys(state.records || {}).forEach((ym) => {
+    if (ym < addMonths(ymOf(new Date()), -3)) return;
+    Object.entries(state.records[ym]).forEach(([id, rec]) => {
+      if (!rec.paid || rec.noTxn || !rec.paidAt) return;
+      const date = dateStr(new Date(rec.paidAt));
+      if (date < from) return;
+      const b = state.bills.find((x) => x.id === id);
+      if (!b || money.txns.some((t) => t.billId === id && t.billYm === ym)) return;
+      const amount = rec.amount != null ? rec.amount : (b.amount || 0);
+      const walletId = billWallet(b);
+      if (!(amount > 0) || !walletId) return;
+      const extra = rec.slip ? { receiptKey: rec.slip } : {};
+      saveTxn({
+        id: newId(), type: 'expense', amount, category: BILL_TX_CAT[b.category] || 'other_exp',
+        walletId, date, note: tr(`จ่าย${b.name}`), billId: b.id, billYm: ym, ...extra,
+      });
+      added++;
+    });
+  });
+  if (added && !isCloud()) saveMoney();
+  return added;
 }
 
 // When a bill was paid on day `date` (YYYY-MM-DD): now for today, else midday of that day.
@@ -2192,6 +2229,8 @@ function txnForm(t, preset = {}, opts = {}) {
   if (del) del.addEventListener('click', () => {
     confirmDelete('ลบรายการนี้?', '', () => {
       deleteTxn(d);
+      // A bill's payment deleted on purpose stays out: don't add it back on the next sync.
+      if (d.billId && record(d.billYm, d.billId).paid) { setRecord(d.billYm, d.billId, { noTxn: true }); save(); }
       closeSheet(); render(); toast('ลบแล้ว');
     });
   });
