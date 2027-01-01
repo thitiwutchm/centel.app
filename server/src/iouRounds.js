@@ -132,7 +132,7 @@ iouRoundRouter.post('/', rateLimit(60, 60 * 60000), wrap(async (req, res) => {
     // One round at a time per person, so two taps can't take the same number.
     await db.query('select pg_advisory_xact_lock(hashtext($1))', [`iou-round:${req.user.id}:${key}`]);
     let rows = (await db.query(
-      "select * from ious where dir = 'owed' and lower(btrim(person)) = $1 and round_id is null order by date, created_at for update",
+      "select * from ious where dir = 'owed' and lower(btrim(person)) = $1 and round_id is null and split_item_id is null order by date, created_at for update",
       [key])).rows.filter((o) => left(o) > 0);
     if (ids) rows = rows.filter((o) => ids.includes(o.id));
     if (!rows.length) throw bad('no_items');

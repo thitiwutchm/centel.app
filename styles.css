@@ -2209,3 +2209,5 @@ a.btn { text-decoration: none; text-align: center; box-sizing: border-box; }
 #siMethod button { font-size: 13px; }
 .split-rm { color: var(--muted); font-size: 16px; width: 34px; height: 34px; }
 #pfStart, #pfEnd { flex: 1 1 0; min-width: 0; }
+.split-files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.split-file { font: inherit; font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line, rgba(127,127,127,.25)); background: transparent; color: var(--accent, inherit); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }

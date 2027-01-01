@@ -710,12 +710,17 @@ async function iouLoadShares() {
   return iouShares;
 }
 // What the page will show them, worked out here the same way as the server does.
+// Items in a Split บิล project live on that project's link, not the person's main link
+// (unless they were already billed in a round there).
+const iouOnMainLink = (o) => !o.splitItemId || !!o.roundId;
 function iouShareSummary(person) {
-  const items = (money.ious || []).filter((o) => o.dir === 'owed' && iouOpen(o) && iouKey(o.person) === iouKey(person))
+  const mine = (money.ious || []).filter((o) => o.dir === 'owed' && iouOpen(o) && iouKey(o.person) === iouKey(person));
+  const items = mine.filter(iouOnMainLink)
     .sort((a, b) => (iouPayBy(a) || '9999').localeCompare(iouPayBy(b) || '9999') || a.date.localeCompare(b.date));
   const total = Math.round(items.reduce((s, o) => s + iouLeft(o), 0) * 100) / 100;
   const next = items.map(iouPayBy).filter(Boolean).sort()[0] || '';
-  return { items, total, next };
+  const inSplit = mine.filter((o) => !iouOnMainLink(o));
+  return { items, total, next, inSplit };
 }
 const iouSlug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9_]+/g, '').slice(0, 24);
 
@@ -739,6 +744,7 @@ async function iouShareSheet(person, opts = {}) {
     <div class="card list-card iou-share-preview">
       ${sum.items.length ? sum.items.map((o) => iouRow(o)).join('') : '<div class="muted pad">ไม่มียอดค้าง หน้านี้จะขึ้นว่าจ่ายครบแล้ว</div>'}
     </div>
+    ${sum.inSplit.length ? `<p class="hint">🧳 อีก ${sum.inSplit.length} รายการ (${baht(Math.round(sum.inSplit.reduce((s, o) => s + iouLeft(o), 0) * 100) / 100)}) อยู่ในโปรเจกต์ Split บิล จึงแสดงในลิงก์ของโปรเจกต์แทน</p>` : ''}
     <p class="hint">🔒 เขาเห็นเฉพาะรายการที่เขาติดคุณ (ค่าอะไร ยอดค้าง วันที่ บัตรที่ใช้ วันตัดรอบ และวันที่ควรคืน) กับชื่อเล่นของคุณ ไม่เห็นกระเป๋าเงิน รายการอื่น หรือคนอื่น</p>`;
   const fields = (s) => `
     <div class="form tx-rows">
