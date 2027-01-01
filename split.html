@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Split บิล</title>
+  <meta name="theme-color" content="#f6f4f1" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111214" media="(prefers-color-scheme: dark)">
+  <link rel="icon" type="image/png" href="/icons/centel-192.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anuphan:wght@400;500;600;700&display=swap">
+  <!--
+    Split บิล member page: centel.app/split/<ID>-<token>. One member of a project (a trip) opens it
+    without signing in and sees the project, their own ID, and for each cost they share: the whole
+    amount, how many shared it and their part, what is left, receipts, and a PromptPay QR for the
+    baht left. Never the other members' amounts (GET /api/split-public/<token>, server/src/splits.js).
+  -->
+  <style>
+    :root {
+      --bg: #f6f4f1; --card: #fff; --ink: #17181b; --muted: #6f7278; --line: rgba(0,0,0,.08);
+      --accent: #ff6a13; --accent-soft: rgba(255,106,19,.10); --ok: #1f9d55; --ok-soft: rgba(31,157,85,.10);
+      --warn: #c77700; --warn-soft: rgba(230,150,0,.12);
+      color-scheme: light dark;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #111214; --card: #1b1c1f; --ink: #f2f3f5; --muted: #9a9ca3; --line: rgba(255,255,255,.08);
+        --accent-soft: rgba(255,106,19,.16); --ok-soft: rgba(31,157,85,.16); --warn: #f0a530; --warn-soft: rgba(240,165,48,.14); }
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--bg); color: var(--ink); }
+    body { font-family: Anuphan, -apple-system, "Sukhumvit Set", "Noto Sans Thai", system-ui, sans-serif; font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+    .wrap { max-width: 520px; margin: 0 auto; padding: max(20px, env(safe-area-inset-top)) 16px calc(40px + env(safe-area-inset-bottom)); }
+    .brand { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; margin-bottom: 18px; }
+    .brand img { width: 22px; height: 22px; border-radius: 6px; }
+    .hero { background: var(--card); border-radius: 22px; padding: 20px 20px 18px; box-shadow: 0 1px 0 var(--line), 0 8px 30px rgba(0,0,0,.04); }
+    .proj { display: flex; align-items: center; gap: 12px; }
+    .proj .ic { width: 46px; height: 46px; border-radius: 14px; background: var(--accent-soft); display: grid; place-items: center; font-size: 24px; flex: 0 0 auto; }
+    .proj h1 { font-size: 19px; margin: 0; line-height: 1.3; }
+    .proj .d { font-size: 13px; color: var(--muted); }
+    .idrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+    .idrow .k { font-size: 13px; color: var(--muted); }
+    .refchip { white-space: nowrap; flex: 0 0 auto; font: inherit; font-size: 14px; font-weight: 700; letter-spacing: .5px; border: 1.5px dashed var(--accent); color: var(--accent); background: var(--accent-soft); border-radius: 10px; padding: 4px 12px; cursor: pointer; }
+    .hi { font-size: 14.5px; color: var(--muted); margin-top: 16px; }
+    .hi b { color: var(--ink); font-weight: 600; }
+    .total { font-size: 38px; font-weight: 700; letter-spacing: -.5px; margin: 4px 0 0; }
+    .total.zero { color: var(--ok); }
+    .total small { font-size: 18px; font-weight: 600; }
+    .sub { font-size: 14px; color: var(--muted); margin-top: 2px; }
+    .sub .fx { color: var(--ink); font-weight: 600; }
+    .sec { font-size: 13px; font-weight: 600; color: var(--muted); margin: 26px 4px 10px; }
+    .card { background: var(--card); border-radius: 18px; overflow: hidden; box-shadow: 0 1px 0 var(--line); }
+    .row { padding: 12px 16px; display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; }
+    .row + .row { border-top: 1px solid var(--line); }
+    .row .n { font-weight: 500; font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }
+    .row .a { font-weight: 700; font-size: 15.5px; text-align: right; white-space: nowrap; }
+    .row .af { font-size: 12.5px; color: var(--muted); text-align: right; white-space: nowrap; }
+    .row .s { grid-column: 1 / -1; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+    .row .s b { color: var(--ink); font-weight: 600; }
+    .row.paid .a { color: var(--ok); }
+    .row.paid .n { color: var(--muted); }
+    .ok { color: var(--ok); font-weight: 600; }
+    .files { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+    .file { display: flex; align-items: stretch; border-radius: 12px; background: var(--bg); overflow: hidden; }
+    .file a { color: var(--ink); text-decoration: none; display: flex; align-items: center; }
+    .file .fo { flex: 1; min-width: 0; gap: 8px; padding: 9px 12px; font-size: 13.5px; }
+    .file .fo span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .file .fd { flex: 0 0 auto; padding: 0 14px; color: var(--accent); font-weight: 700; font-size: 16px; border-left: 1px solid var(--line); }
+    .gsum { display: flex; justify-content: space-between; padding: 11px 16px; border-top: 1px solid var(--line); font-size: 14px; font-weight: 600; }
+    .qr { margin-top: 26px; background: var(--card); border-radius: 22px; padding: 18px; text-align: center; box-shadow: 0 1px 0 var(--line); }
+    .qr h4 { margin: 0 0 4px; font-size: 16px; }
+    .qr .s { color: var(--muted); font-size: 13px; }
+    .qrbox { display: inline-block; background: #fff; border-radius: 16px; padding: 12px; margin-top: 12px; }
+    .qrbox img.code { display: block; width: 210px; height: 210px; image-rendering: pixelated; }
+    .qrbox .pp { height: 22px; display: block; margin: 0 auto 6px; }
+    .qramt { font-size: 22px; font-weight: 700; margin-top: 10px; }
+    .ppid { color: var(--muted); font-size: 13px; margin-top: 2px; }
+    .ppid button { font: inherit; font-size: 12.5px; color: var(--accent); background: none; border: 0; cursor: pointer; padding: 0 4px; }
+    .tools { display: flex; gap: 8px; margin-top: 16px; }
+    .tool { flex: 1; text-align: center; border: 0; background: var(--card); color: var(--ink); font: inherit; font-size: 14px; font-weight: 600; padding: 12px 8px; border-radius: 14px; box-shadow: 0 1px 0 var(--line); text-decoration: none; cursor: pointer; }
+    .hint { color: var(--muted); font-size: 12.5px; line-height: 1.55; margin: 10px 4px 0; }
+    .empty { text-align: center; padding: 40px 20px; }
+    .empty .e { font-size: 44px; }
+    .foot { margin-top: 28px; text-align: center; color: var(--muted); font-size: 12px; line-height: 1.6; }
+    .foot a { color: inherit; }
+    .preview { position: sticky; top: 0; z-index: 3; margin: -4px 0 14px; padding: 8px 12px; border-radius: 12px; background: var(--warn-soft); color: var(--warn); font-size: 13px; text-align: center; }
+    .skel { height: 160px; border-radius: 22px; background: var(--card); opacity: .6; }
+    .printhead { display: none; }
+    @media print {
+      :root { --bg: #fff; --card: #fff; --ink: #000; --muted: #555; --line: rgba(0,0,0,.15); }
+      .noprint, .preview { display: none !important; }
+      .printhead { display: block; font-size: 12px; color: #555; margin-bottom: 8px; }
+      .hero, .card { box-shadow: none; border: 1px solid var(--line); }
+      .wrap { max-width: none; padding: 0; }
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap" id="app"><div class="brand"><img src="/icons/centel-192.png" alt="">Centel</div><div class="skel"></div></main>
+  <script src="/account/vendor/qrcode.min.js" defer></script>
+  <script>
+  (function () {
+    'use strict';
+    var MONTHS = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+    var $app = document.getElementById('app');
+    var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+    var baht = function (n) { return Number(n).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+    var num2 = function (n) { return Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+    var r2 = function (n) { return Math.round(n * 100) / 100; };
+    var parse = function (s) { var p = s.split('-').map(Number); return new Date(p[0], p[1] - 1, p[2]); };
+    var today;
+    var thDate = function (s) {
+      var d = parse(s), t = parse(today);
+      return d.getDate() + ' ' + MONTHS[d.getMonth()] + (d.getFullYear() !== t.getFullYear() ? ' ' + String(d.getFullYear() + 543).slice(2) : '');
+    };
+
+    // /split/<ID>-<token>: the ID in front is only there to read; the token opens the page.
+    var parts = location.pathname.replace(/\/+$/, '').split('/').filter(Boolean);
+    var seg = decodeURIComponent(parts[1] || '');
+    var token = seg.split('-').pop();
+    var preview = location.hash === '#preview';
+
+    function crc16(str) {
+      var crc = 0xFFFF;
+      for (var i = 0; i < str.length; i++) {
+        crc ^= str.charCodeAt(i) << 8;
+        for (var j = 0; j < 8; j++) crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xFFFF : (crc << 1) & 0xFFFF;
+      }
+      return crc.toString(16).toUpperCase().padStart(4, '0');
+    }
+    var tlv = function (id, v) { return id + String(v.length).padStart(2, '0') + v; };
+    function promptPayPayload(id, amount) {
+      var d = String(id || '').replace(/\D/g, '');
+      var target = d.length === 15 ? tlv('03', d) : d.length === 13 ? tlv('02', d) : tlv('01', ('0000000000000' + '66' + d.replace(/^0/, '')).slice(-13));
+      var amt = Number(amount) > 0 ? tlv('54', (Math.round(Number(amount) * 100) / 100).toFixed(2)) : '';
+      var body = tlv('00', '01') + tlv('01', amt ? '12' : '11') + tlv('29', tlv('00', 'A000000677010111') + target) + tlv('58', 'TH') + tlv('53', '764') + amt + '6304';
+      return body + crc16(body);
+    }
+    function qrImg(text) {
+      if (!window.qrcode) return '';
+      var q = window.qrcode(0, 'M'); q.addData(text); q.make();
+      var n = q.getModuleCount(), path = '';
+      for (var r = 0; r < n; r++) for (var c = 0; c < n; c++) if (q.isDark(r, c)) path += 'M' + (c + 2) + ' ' + (r + 2) + 'h1v1h-1z';
+      var w = n + 4;
+      var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + w + ' ' + w + '" shape-rendering="crispEdges"><rect width="' + w + '" height="' + w + '" fill="#fff"/><path d="' + path + '" fill="#000"/></svg>';
+      return '<img class="code" alt="PromptPay QR" src="data:image/svg+xml;base64,' + btoa(svg) + '">';
+    }
+    var ppFmt = function (d) { return d.length === 10 ? d.slice(0, 3) + '-' + d.slice(3, 6) + '-' + d.slice(6) : d; };
+    var brand = '<div class="brand"><img src="/icons/centel-192.png" alt="">Centel · Split บิล</div>';
+
+    function fail(title, text) {
+      document.title = title;
+      $app.innerHTML = brand + '<div class="hero empty"><div class="e">🔒</div><h2>' + esc(title) + '</h2><p class="sub">' + esc(text) + '</p></div>';
+    }
+    var fileLinks = function (x) {
+      if (!x.files || !x.files.length) return '';
+      return '<div class="files noprint">' + x.files.map(function (f) {
+        var u = '/api/split-public/' + token + '/files/' + f.id;
+        return '<div class="file"><a class="fo" href="' + u + '" target="_blank" rel="noopener">' + (f.type === 'application/pdf' ? '📄' : '🖼️') + ' <span>' + esc(f.name) + '</span></a>'
+          + '<a class="fd" href="' + u + '?dl=1" download="' + esc(f.name) + '" aria-label="ดาวน์โหลด ' + esc(f.name) + '">⬇︎</a></div>';
+      }).join('') + '</div>';
+    };
+    var METHOD = { equal: 'หาร {n} เท่ากัน', ratio: 'หาร {n} คนตามสัดส่วน', exact: 'แบ่งตามยอดที่ระบุ {n} คน', one: 'ของคุณทั้งหมด' };
+
+    function render(d) {
+      today = d.today;
+      var p = d.project;
+      document.title = p.name + ' · ' + d.member.id;
+      var left = d.left;
+      // What is left in the slip's own currency, per currency, beside the baht.
+      var fxLeft = {};
+      d.items.forEach(function (x) { if (x.fx && x.left > 0) fxLeft[x.fx.cur] = r2((fxLeft[x.fx.cur] || 0) + x.fx.left); });
+      var fxKeys = Object.keys(fxLeft);
+      var html = (preview ? '<div class="preview">ตัวอย่างหน้านี้ที่ ' + esc(d.member.person) + ' เห็น</div>' : '') + brand
+        + '<div class="printhead">' + esc(p.name) + ' · ' + esc(d.member.id) + ' · พิมพ์วันที่ ' + thDate(today) + '</div>'
+        + '<section class="hero"><div class="proj"><div class="ic">' + esc(p.icon || '🧳') + '</div><div><h1>' + esc(p.name) + '</h1>'
+        + '<div class="d">' + (p.start ? thDate(p.start) + (p.end && p.end !== p.start ? ' – ' + thDate(p.end) : '') + ' · ' : '') + 'จาก ' + esc(d.owner.name) + '</div></div></div>'
+        + '<div class="idrow"><span class="k">ID ของคุณ (ใส่ในบันทึกช่วยจำตอนโอน)</span><button type="button" class="refchip" id="idcopy" translate="no">' + esc(d.member.id) + '</button></div>'
+        + '<div class="hi">สวัสดี <b>' + esc(d.member.person) + '</b> · ยอดที่ต้องจ่ายคืน ' + esc(d.owner.name) + '</div>'
+        + '<div class="total' + (left > 0 ? '' : ' zero') + '">' + (left > 0 ? '<small>฿</small>' + baht(left) : '✓ จ่ายครบแล้ว') + '</div>'
+        + (fxKeys.length && left > 0 ? '<div class="sub">หรือจ่ายเป็นสกุลเดิม <span class="fx">' + fxKeys.map(function (c) { return esc(num2(fxLeft[c]) + ' ' + c); }).join(' + ') + '</span>'
+          + (d.items.some(function (x) { return !x.fx && x.left > 0; }) ? ' + ส่วนที่เป็นบาท' : '') + '</div>' : '')
+        + (d.paid > 0 ? '<div class="sub">จ่ายแล้ว ฿' + baht(d.paid) + ' จากทั้งหมด ฿' + baht(d.total) + '</div>' : '')
+        + '</section>';
+      if (!d.items.length) {
+        html += '<div class="card empty" style="margin-top:20px"><div class="e">🧾</div><div class="sub">ยังไม่มีรายการของคุณในโปรเจกต์นี้</div></div>';
+      } else {
+        html += '<div class="sec">ส่วนของคุณในแต่ละรายการ (' + d.items.length + ')</div><div class="card">' + d.items.map(function (x) {
+          var how = METHOD[x.method] ? METHOD[x.method].replace('{n}', x.people) : 'หาร ' + x.people;
+          var full = x.fx ? esc(num2(x.fx.total) + ' ' + x.fx.cur) + ' (฿' + baht(x.total) + ')' : '฿' + baht(x.total);
+          var state = x.left > 0 ? (x.paid > 0 ? ' · จ่ายแล้ว ฿' + baht(x.paid) + ' เหลือ <b>฿' + baht(x.left) + '</b>' : '') : ' · <span class="ok">✓ จ่ายแล้ว' + (x.paidOn ? ' ' + thDate(x.paidOn) : '') + '</span>';
+          return '<div class="row' + (x.left > 0 ? '' : ' paid') + '"><div class="n">' + esc(x.note) + '</div>'
+            + '<div><div class="a">฿' + baht(x.share) + '</div>' + (x.fx ? '<div class="af">' + esc(num2(x.fx.share) + ' ' + x.fx.cur) + '</div>' : '') + '</div>'
+            + '<div class="s">' + thDate(x.date) + ' · ยอดเต็ม ' + full + ' · ' + how + (x.card ? ' · 💳 ' + esc(x.card) : '') + state + '</div>'
+            + fileLinks(x) + '</div>';
+        }).join('') + '<div class="gsum"><span>รวมส่วนของคุณ</span><span>฿' + baht(d.total) + '</span></div></div>';
+        if (d.items.some(function (x) { return x.fx; })) html += '<p class="hint">รายการสกุลเงินต่างประเทศแปลงเป็นบาทด้วยเรท ธปท. ของวันที่จ่าย รวมค่าธรรมเนียมบัตร</p>';
+      }
+      if (left > 0 && d.promptpay) {
+        html += '<section class="qr noprint"><h4>โอนด้วยพร้อมเพย์</h4><div class="s">สแกนด้วยแอปธนาคาร ยอดจะใส่ให้อัตโนมัติ ใส่ <b>' + esc(d.member.id) + '</b> ในบันทึกช่วยจำ</div>'
+          + '<div class="qrbox"><img class="pp" src="/account/img/promptpay.png" alt="PromptPay"><div id="qrcode"></div></div>'
+          + '<div class="qramt">฿' + baht(left) + '</div><div class="ppid">พร้อมเพย์ ' + esc(ppFmt(d.promptpay)) + '<button type="button" id="ppcopy">คัดลอก</button></div></section>';
+      }
+      html += '<div class="tools noprint"><a class="tool" href="/api/split-public/' + token + '.csv" download>⬇︎ Excel (CSV)</a><button type="button" class="tool" id="print">🖨 พิมพ์ / PDF</button></div>'
+        + '<p class="hint">🔒 หน้านี้แสดงเฉพาะส่วนของคุณ คนอื่นในโปรเจกต์ไม่เห็นยอดของคุณ และคุณไม่เห็นยอดของคนอื่น</p>'
+        + '<div class="foot">ยอดอัปเดตตามที่ ' + esc(d.owner.name) + ' จดไว้ใน Centel</div>';
+      $app.innerHTML = html;
+      $app.addEventListener('click', function (e) {
+        var b = e.target;
+        if (b.id === 'idcopy' && navigator.clipboard) { navigator.clipboard.writeText(d.member.id).then(function () { b.textContent = 'คัดลอกแล้ว'; setTimeout(function () { b.textContent = d.member.id; }, 1500); }); }
+        if (b.id === 'ppcopy' && navigator.clipboard) { navigator.clipboard.writeText(d.promptpay).then(function () { b.textContent = 'คัดลอกแล้ว'; }); }
+        if (b.id === 'print') window.print();
+      });
+      if (document.getElementById('qrcode')) {
+        var draw = function () { document.getElementById('qrcode').innerHTML = qrImg(promptPayPayload(d.promptpay, left)); };
+        if (window.qrcode) draw(); else window.addEventListener('load', draw);
+      }
+    }
+
+    if (!/^[a-zA-Z0-9]{13}$/.test(token)) { fail('ไม่พบหน้านี้', 'ลิงก์ไม่ถูกต้อง ลองขอลิงก์ใหม่จากคนที่ส่งให้'); return; }
+    fetch('/api/split-public/' + token + (preview ? '?preview=1' : ''), { credentials: 'omit' })
+      .then(function (r) { if (r.status === 404) throw new Error('gone'); if (!r.ok) throw new Error('down'); return r.json(); })
+      .then(render)
+      .catch(function (e) {
+        if (e.message === 'gone') fail('ลิงก์นี้ใช้ไม่ได้แล้ว', 'อาจถูกเปลี่ยนเป็นลิงก์ใหม่หรือปิดไปแล้ว ลองขอลิงก์ใหม่จากคนที่ส่งให้');
+        else fail('เปิดไม่ได้ตอนนี้', 'ลองใหม่อีกครั้งในอีกสักครู่');
+      });
+  })();
+  </script>
+</body>
+</html>

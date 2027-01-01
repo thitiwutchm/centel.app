@@ -74,6 +74,15 @@
 		rewrite @ioupage /iou.html
 		header @ioupage X-Robots-Tag "noindex, nofollow"
 
+		# Split บิล member page: centel.app/split/<ID>-<token>, one member of a project (a trip)
+		# sees only their own parts (split.html reads /api/split-public/<token>).
+		@splitpage {
+			path /split/*
+			not host account.centel.app invest.centel.app
+		}
+		rewrite @splitpage /split.html
+		header @splitpage X-Robots-Tag "noindex, nofollow"
+
 		# account.centel.app is the accounting app in /account (account/index.html); its
 		# /api calls go to the same api service above. centel.app/account/ serves it too.
 		@acctsite {
