@@ -198,9 +198,10 @@ function splitProjectSheet(id, opts = {}) {
     const all = it.shares.length === p.members.length;
     const sub = it.method === 'one' ? `${esc(names[0] || '')} จ่ายทั้งหมด`
       : `${it.method === 'equal' ? `หาร ${it.shares.length} เท่ากัน` : it.method === 'ratio' ? `หาร ${it.shares.length} ตามสัดส่วน` : `ระบุยอด ${it.shares.length} คน`}${all ? '' : ` · ${esc(names.join(', '))}`}`;
-    return `<button type="button" class="item" data-item="${it.id}">
-      <div class="main"><div class="name">${esc(it.note || 'ค่าใช้จ่าย')}</div><div class="sub">${thDate(it.date)} · ${sub}${it.card ? ` · 💳 ${esc(it.card.name)}` : ''}</div></div>
-      <div class="right"><div class="amt">${masked(baht(it.amount))}</div>${it.fx ? `<div class="amt-fx">${curAmt(it.fx.amt, it.fx.cur)}</div>` : ''}</div></button>`;
+    const fs = splitFilesOfItem(it);
+    return `<div class="item" role="button" tabindex="0" data-item="${it.id}">
+      <div class="main"><div class="name">${esc(it.note || 'ค่าใช้จ่าย')}</div><div class="sub">${thDate(it.date)} · ${sub}${it.card ? ` · 💳 ${esc(it.card.name)}` : ''}${fs.length ? ` · 📎 ${fs.length}` : ''}</div></div>
+      <div class="right"><div class="amt">${masked(baht(it.amount))}</div>${it.fx ? `<div class="amt-fx">${curAmt(it.fx.amt, it.fx.cur)}</div>` : ''}</div>${splitFileRows(fs)}</div>`;
   };
   openSheet(`${splitHead(`${esc(p.icon || '🧳')} ${esc(p.name)}`, 'ppBack', '<button class="link-btn strong" id="ppEdit">แก้ไข</button>')}
     <div class="split-sub muted small"><span class="iou-ref" translate="no">${esc(p.code)}</span>${splitDates(p) ? ` · ${splitDates(p)}` : ''} · ${p.members.length} คน${p.status === 'done' ? ' · จบแล้ว' : ''}</div>
@@ -231,7 +232,8 @@ function splitProjectSheet(id, opts = {}) {
   $('#ppEdit').addEventListener('click', () => splitProjectForm(p, { back: self, parent: opts }));
   $('#ppMembers').addEventListener('click', (e) => { const b = e.target.closest('[data-member]'); if (b) splitMemberSheet(p, splitMember(p, b.dataset.member), { back: self }); });
   if ($('#ppAdd')) $('#ppAdd').addEventListener('click', () => splitItemForm(p, null, { back: self }));
-  if ($('#ppItems')) $('#ppItems').addEventListener('click', (e) => { const r = e.target.closest('[data-item]'); if (r) splitItemForm(p, p.items.find((i) => i.id === r.dataset.item), { back: self }); });
+  if ($('#ppItems')) $('#ppItems').addEventListener('click', (e) => { if (splitFileTap(e)) return; const r = e.target.closest('[data-item]'); if (r) splitItemForm(p, p.items.find((i) => i.id === r.dataset.item), { back: self }); });
+  splitNeedFiles(() => { if ($('#ppBack')) self(); });
   if ($('#ppAdopt')) $('#ppAdopt').addEventListener('click', () => splitAdoptSheet(p, { back: self }));
   $('#ppDone').addEventListener('click', async () => {
     try {
@@ -253,6 +255,22 @@ function splitProjectSheet(id, opts = {}) {
 }
 
 /* ---------- One member's link ---------- */
+
+// Receipts under a row, like the friend's page: tap the name to view, ⬇︎ to download.
+const splitFilesOfItem = (it) => {
+  const ids = new Set((money.ious || []).filter((o) => o.splitItemId === it.id).map((o) => o.id));
+  return (iouFiles || []).filter((f) => f.iouIds.some((id) => ids.has(id)));
+};
+const splitFileRows = (fs) => (fs.length ? `<div class="split-files">${fs.map((f) => `<div class="split-file"><button type="button" class="sf-open" data-smfile="${esc(f.id)}">${iouFileIco(f)} <span>${esc(f.name || 'ใบเสร็จ')}</span></button><a class="sf-dl" href="/api/iou-files/${esc(f.id)}?dl=1" download="${esc(f.name || 'receipt')}" data-smdl aria-label="ดาวน์โหลด ${esc(f.name || '')}">⬇︎</a></div>`).join('')}</div>` : '');
+// Handles those taps inside a list; returns true when the tap was on a file.
+const splitFileTap = (e) => {
+  if (e.target.closest('[data-smdl]')) { e.stopPropagation(); return true; }
+  const f = e.target.closest('[data-smfile]');
+  if (f) { e.stopPropagation(); iouOpenFile((iouFiles || []).find((x) => x.id === f.dataset.smfile)); return true; }
+  return false;
+};
+// Receipts load once; redraw the open sheet when they arrive.
+const splitNeedFiles = (redraw) => { if (!iouFiles && isCloud()) iouLoadFiles().then((fs) => { if (fs.length) redraw(); }); };
 
 function splitMemberSheet(p, m, opts = {}) {
   if (!m) return;
@@ -281,8 +299,8 @@ function splitMemberSheet(p, m, opts = {}) {
       const fs = o ? iouFilesOf(o.id) : [];
       return `<div class="item${l > 0 ? '' : ' iou-item done'}"${o ? ` data-smrow="${esc(o.id)}" role="button" tabindex="0"` : ''}><div class="main"><div class="name">${esc(it.note || 'ค่าใช้จ่าย')}</div>
         <div class="sub">${thDate(it.date)} · ยอดเต็ม ${it.fx ? curAmt(it.fx.amt, it.fx.cur) : baht(it.amount)} · หาร ${it.shares.length}${fs.length ? ` · 📎 ${fs.length}` : ''}${l > 0 ? '' : ' · ✓ จ่ายแล้ว'}</div>
-        ${fs.length ? `<div class="split-files">${fs.map((f) => `<button type="button" class="split-file" data-smfile="${esc(f.id)}">⬇︎ ${esc(f.name || 'ใบเสร็จ')}</button>`).join('')}</div>` : ''}</div>
-        <div class="right"><div class="amt">${baht(s.amount)}</div>${s.fx ? `<div class="amt-fx">${curAmt(s.fx, it.fx.cur)}</div>` : ''}</div></div>`;
+</div>
+        <div class="right"><div class="amt">${baht(s.amount)}</div>${s.fx ? `<div class="amt-fx">${curAmt(s.fx, it.fx.cur)}</div>` : ''}</div>${splitFileRows(fs)}</div>`;
     }).join('') : '<div class="muted pad">ยังไม่มีส่วนที่ต้องจ่าย</div>'}</div>
     <p class="hint">🔒 ${esc(m.person)} เห็นชื่อโปรเจกต์ ID ของตัวเอง และเฉพาะส่วนของตัวเองในแต่ละรายการ (ยอดเต็ม หารกี่คน ส่วนของเขา ใบเสร็จ) ไม่เห็นยอดของคนอื่น · พร้อมเพย์ใช้ตามที่ตั้งไว้ในลิงก์ติดเงินของ ${esc(m.person)}</p>
     <button class="btn ghost" id="smIou">เปิดรายการติดเงินของ <span translate="no">${esc(m.person)}</span> (ติ๊กจ่าย ใบเสร็จ พร้อมเพย์)</button>
@@ -300,13 +318,12 @@ function splitMemberSheet(p, m, opts = {}) {
   $('#smIou').addEventListener('click', () => iouShareSheet(m.person, { back: () => splitMemberSheet(p, m, opts) }));
   // Receipts: each ⬇︎ opens the file; tapping the row opens the ติดเงิน item to add or remove them.
   $('#smList').addEventListener('click', (e) => {
-    const f = e.target.closest('[data-smfile]');
-    if (f) { e.stopPropagation(); iouOpenFile((iouFiles || []).find((x) => x.id === f.dataset.smfile)); return; }
+    if (splitFileTap(e)) return;
     const row = e.target.closest('[data-smrow]');
     const o = row && (money.ious || []).find((x) => x.id === row.dataset.smrow);
     if (o) iouForm(o, {}, { back: () => splitMemberSheet(p, m, opts) });
   });
-  if (!iouFiles && isCloud()) iouLoadFiles().then((fs) => { if (fs.length && $('#smBack')) splitMemberSheet(p, m, opts); });
+  splitNeedFiles(() => { if ($('#smBack')) splitMemberSheet(p, m, opts); });
   $('#smNew').addEventListener('click', async () => {
     if (!(await glassConfirm({ title: 'เปลี่ยนเป็นลิงก์ใหม่?', text: 'ลิงก์เดิมที่ส่งไปแล้วจะเปิดไม่ได้ทันที ต้องส่งลิงก์ใหม่ให้อีกครั้ง', ok: 'เปลี่ยนลิงก์' }))) return;
     try {

@@ -2209,5 +2209,11 @@ a.btn { text-decoration: none; text-align: center; box-sizing: border-box; }
 #siMethod button { font-size: 13px; }
 .split-rm { color: var(--muted); font-size: 16px; width: 34px; height: 34px; }
 #pfStart, #pfEnd { flex: 1 1 0; min-width: 0; }
-.split-files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-.split-file { font: inherit; font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line, rgba(127,127,127,.25)); background: transparent; color: var(--accent, inherit); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.split-files { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.split-file { display: flex; align-items: stretch; border-radius: 12px; background: var(--bg, rgba(127,127,127,.08)); overflow: hidden; }
+.split-file .sf-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 9px 12px; font: inherit; font-size: 13.5px; color: inherit; background: none; border: 0; text-align: left; cursor: pointer; }
+.split-file .sf-open span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.split-file .sf-open .svg-i, .split-file .sf-open svg { width: 18px; height: 18px; flex: 0 0 auto; }
+.split-file .sf-dl { flex: 0 0 auto; display: flex; align-items: center; padding: 0 14px; color: var(--accent); font-weight: 700; font-size: 16px; text-decoration: none; border-left: 1px solid var(--line, rgba(127,127,127,.2)); }
+.item:has(> .split-files) { flex-wrap: wrap; }
+.item > .split-files { flex: 1 0 100%; margin-top: 0; }
