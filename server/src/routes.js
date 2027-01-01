@@ -504,7 +504,7 @@ function iouOut(r) {
   return {
     id: r.id, dir: r.dir, kind: r.kind, person: r.person, amount: r.amount, date: r.date,
     due: r.due || undefined, note: r.note || undefined, repaid: r.repaid || [], card: r.card || undefined,
-    fx: r.fx || undefined, roundId: r.round_id || undefined,
+    fx: r.fx || undefined, roundId: r.round_id || undefined, splitItemId: r.split_item_id || undefined,
   };
 }
 

@@ -116,7 +116,7 @@ function iouRow(o, sel) {
       ${pick ? `<span class="iou-tick" aria-hidden="true">${sel.has(o.id) ? '✓' : ''}</span>` : ''}
       <div class="ico round iou-ico ${o.dir}">${IOU_EMOJI[o.dir]}</div>
       <div class="main"><div class="name"><span translate="no">${esc(o.note || (o.kind === 'advance' ? 'สำรองจ่าย' : 'ยืมเงิน'))}</span></div>
-        <div class="sub">${esc(iouLine(o))} · ${thDate(o.date)}${!done && iouPayBy(o) ? ` · คืนภายใน ${thDate(iouPayBy(o))}` : ''}${nf ? ` · 📎 ${nf}` : ''}</div>
+        <div class="sub">${typeof splitTag === 'function' && splitTag(o) ? `<span class="split-tag" translate="no">${splitTag(o)}</span> ` : ''}${esc(iouLine(o))} · ${thDate(o.date)}${!done && iouPayBy(o) ? ` · คืนภายใน ${thDate(iouPayBy(o))}` : ''}${nf ? ` · 📎 ${nf}` : ''}</div>
         ${!done && iouCardLine(o) ? `<div class="sub iou-card-sub">${iouCardLine(o)}</div>` : ''}</div>
       <div class="right"><div class="amt iou-amt ${o.dir}">${done ? 'คืนครบแล้ว' : masked(baht(left))}</div>
         ${part ? `<div class="sub">เต็ม ${baht(o.amount)}</div>` : done ? `<div class="sub">${baht(o.amount)}</div>` : ''}
@@ -171,6 +171,7 @@ function iouListSheet(dir = '') {
     gl.forEach((g) => g.items.sort((a, b) => a.date.localeCompare(b.date)));
     $('#iouBody').innerHTML = `
       ${iouTiles()}
+      ${isCloud() ? `<button type="button" class="split-entry" id="iouSplits"><span class="split-entry-ico">🧳</span><span><b>Split บิล</b><small>${splits && splits.length ? `${splits.filter((p) => p.status !== 'done').length} โปรเจกต์ที่กำลังเก็บ` : 'หารค่าใช้จ่ายทริป ได้ลิงก์เก็บเงินรายคน'}</small></span>${svgIcon('chev', 'svg-i sm')}</button>` : ''}
       <div class="chips filters iou-filters">
         <button type="button" class="chip ${!filter ? 'on' : ''}" data-iou-f="">ทั้งหมด</button>
         <button type="button" class="chip ${filter === 'owed' ? 'on' : ''}" data-iou-f="owed">เขาติดฉัน</button>
@@ -205,8 +206,9 @@ function iouListSheet(dir = '') {
   `);
   paint();
   // Which people already have a link (shown on their share button).
-  if (isCloud()) Promise.all([iouLoadShares(), iouLoadFiles()]).then(() => { if ($('#iouBody')) paint(); });
+  if (isCloud()) Promise.all([iouLoadShares(), iouLoadFiles(), splitLoad()]).then(() => { if ($('#iouBody')) paint(); });
   $('#iouBody').addEventListener('click', (e) => {
+    if (e.target.closest('#iouSplits')) { splitListSheet({ back: () => iouListSheet(filter) }); return; }
     const pk = e.target.closest('[data-pick]');
     if (pk) { const k = iouKey(pk.dataset.pick); pickFor = pickFor === k ? '' : k; sel.clear(); paint(); return; }
     const pa = e.target.closest('[data-pickall]');
@@ -300,6 +302,7 @@ function iouForm(o, preset = {}, opts = {}) {
           </div></div></div>
     </div>
     <div class="iou-say" id="iSay"></div>
+    ${d.splitItemId && typeof splitOfItem === 'function' && splitOfItem(d.splitItemId) ? `<button type="button" class="split-from" id="iSplit">${splitTag(d)} · มาจาก ${esc(splitOfItem(d.splitItemId).name)}<small>แก้ยอดหรือการหารที่หน้าโปรเจกต์ ›</small></button>` : ''}
     <p class="hint">จดไว้ดูเท่านั้น ไม่หักจากกระเป๋าเงินและไม่นับในยอดรวม งบประมาณ หรือรายงาน</p>
     ${isNew ? '' : `
       <div class="section-row"><span>ประวัติการคืน</span><span class="iou-left" id="iLeft"></span></div>
@@ -427,6 +430,7 @@ function iouForm(o, preset = {}, opts = {}) {
     txnForm(null, { type: b.dataset.ttype, ...(raw() ? { amount: raw() } : {}), currency: cur, note: x.note, date: x.date });
   });
 
+  if ($('#iSplit')) $('#iSplit').addEventListener('click', () => splitProjectSheet(splitOfItem(d.splitItemId).id, { back: () => iouForm((money.ious || []).find((x) => x.id === d.id) || o, {}, opts) }));
   const check = (x) => {
     if (!(raw() > 0)) { toast('กรุณาใส่จำนวนเงิน'); $('#iAmount').focus(); return false; }
     if (!(x.amount > 0)) { toast('ยังไม่ได้อัตราแลกเปลี่ยน ลองกดบันทึกอีกครั้ง'); paintFx(); return false; }
@@ -437,6 +441,9 @@ function iouForm(o, preset = {}, opts = {}) {
   };
   const clean = (x) => {
     const out = { id: x.id, dir: x.dir, kind: x.kind, person: x.person.slice(0, 80), amount: Math.round(x.amount * 100) / 100, date: x.date, repaid: x.repaid };
+    // Kept on the row in the app (the server keeps its own copy of both).
+    if (x.roundId) out.roundId = x.roundId;
+    if (x.splitItemId) out.splitItemId = x.splitItemId;
     if (x.due) out.due = x.due;
     if (x.fx) out.fx = x.fx;
     if (x.note) out.note = x.note.slice(0, 300);
