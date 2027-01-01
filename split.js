@@ -274,12 +274,14 @@ function splitMemberSheet(p, m, opts = {}) {
       </div>
     </div>
     <div class="section-row"><span>สิ่งที่ <span translate="no">${esc(m.person)}</span> เห็น</span></div>
-    <div class="card list-card">${mine.length ? mine.map((it) => {
+    <div class="card list-card" id="smList">${mine.length ? mine.map((it) => {
       const s = it.shares.find((x) => x.member === m.id);
       const o = splitRowOf(it, m);
       const l = o ? iouLeft(o) : 0;
-      return `<div class="item${l > 0 ? '' : ' iou-item done'}"><div class="main"><div class="name">${esc(it.note || 'ค่าใช้จ่าย')}</div>
-        <div class="sub">${thDate(it.date)} · ยอดเต็ม ${it.fx ? curAmt(it.fx.amt, it.fx.cur) : baht(it.amount)} · หาร ${it.shares.length}${l > 0 ? '' : ' · ✓ จ่ายแล้ว'}</div></div>
+      const fs = o ? iouFilesOf(o.id) : [];
+      return `<div class="item${l > 0 ? '' : ' iou-item done'}"${o ? ` data-smrow="${esc(o.id)}" role="button" tabindex="0"` : ''}><div class="main"><div class="name">${esc(it.note || 'ค่าใช้จ่าย')}</div>
+        <div class="sub">${thDate(it.date)} · ยอดเต็ม ${it.fx ? curAmt(it.fx.amt, it.fx.cur) : baht(it.amount)} · หาร ${it.shares.length}${fs.length ? ` · 📎 ${fs.length}` : ''}${l > 0 ? '' : ' · ✓ จ่ายแล้ว'}</div>
+        ${fs.length ? `<div class="split-files">${fs.map((f) => `<button type="button" class="split-file" data-smfile="${esc(f.id)}">⬇︎ ${esc(f.name || 'ใบเสร็จ')}</button>`).join('')}</div>` : ''}</div>
         <div class="right"><div class="amt">${baht(s.amount)}</div>${s.fx ? `<div class="amt-fx">${curAmt(s.fx, it.fx.cur)}</div>` : ''}</div></div>`;
     }).join('') : '<div class="muted pad">ยังไม่มีส่วนที่ต้องจ่าย</div>'}</div>
     <p class="hint">🔒 ${esc(m.person)} เห็นชื่อโปรเจกต์ ID ของตัวเอง และเฉพาะส่วนของตัวเองในแต่ละรายการ (ยอดเต็ม หารกี่คน ส่วนของเขา ใบเสร็จ) ไม่เห็นยอดของคนอื่น · พร้อมเพย์ใช้ตามที่ตั้งไว้ในลิงก์ติดเงินของ ${esc(m.person)}</p>
@@ -296,6 +298,15 @@ function splitMemberSheet(p, m, opts = {}) {
   $('#smCopy').addEventListener('click', async () => { try { await navigator.clipboard.writeText(url); toast('คัดลอกลิงก์แล้ว'); } catch (e) { prompt('คัดลอกลิงก์', url); } });
   $('#smView').addEventListener('click', () => window.open(`${url}#preview`, '_blank', 'noopener'));
   $('#smIou').addEventListener('click', () => iouShareSheet(m.person, { back: () => splitMemberSheet(p, m, opts) }));
+  // Receipts: each ⬇︎ opens the file; tapping the row opens the ติดเงิน item to add or remove them.
+  $('#smList').addEventListener('click', (e) => {
+    const f = e.target.closest('[data-smfile]');
+    if (f) { e.stopPropagation(); iouOpenFile((iouFiles || []).find((x) => x.id === f.dataset.smfile)); return; }
+    const row = e.target.closest('[data-smrow]');
+    const o = row && (money.ious || []).find((x) => x.id === row.dataset.smrow);
+    if (o) iouForm(o, {}, { back: () => splitMemberSheet(p, m, opts) });
+  });
+  if (!iouFiles && isCloud()) iouLoadFiles().then((fs) => { if (fs.length && $('#smBack')) splitMemberSheet(p, m, opts); });
   $('#smNew').addEventListener('click', async () => {
     if (!(await glassConfirm({ title: 'เปลี่ยนเป็นลิงก์ใหม่?', text: 'ลิงก์เดิมที่ส่งไปแล้วจะเปิดไม่ได้ทันที ต้องส่งลิงก์ใหม่ให้อีกครั้ง', ok: 'เปลี่ยนลิงก์' }))) return;
     try {
