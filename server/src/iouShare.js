@@ -150,7 +150,7 @@ publicIouRouter.get('/:token', rateLimit(120, 60 * 60000), wrap(async (req, res)
   const owner = (await pool.query('select display_name, nickname from users where id = $1', [share.owner_id])).rows[0];
   if (!owner) throw bad('not_found', 404);
   const rows = (await pool.query(
-    "select id, kind, amount, date, due, note, repaid, card, fx, round_id from ious where owner_id = $1 and dir = 'owed' and lower(btrim(person)) = $2 order by date, created_at",
+    "select id, kind, amount, date, due, note, repaid, card, fx, round_id from ious where owner_id = $1 and dir = 'owed' and lower(btrim(person)) = $2 and (split_item_id is null or round_id is not null) order by date, created_at",
     [share.owner_id, share.person_key])).rows;
   // The owner's own preview (from the app) does not count as a view.
   if (req.query.preview !== '1') await pool.query('update iou_shares set views = views + 1, viewed_at = now() where id = $1', [share.id]);
@@ -194,7 +194,8 @@ publicIouRouter.get('/:token/files/:id', rateLimit(300, 60 * 60000), wrap(async 
   if (!share) throw bad('not_found', 404);
   const f = (await pool.query(
     `select f.* from iou_files f where f.id = $1 and f.owner_id = $2 and exists (
-       select 1 from ious o where o.id = any(f.iou_ids) and o.owner_id = $2 and o.dir = 'owed' and lower(btrim(o.person)) = $3)`,
+       select 1 from ious o where o.id = any(f.iou_ids) and o.owner_id = $2 and o.dir = 'owed' and lower(btrim(o.person)) = $3
+         and (o.split_item_id is null or o.round_id is not null))`,
     [req.params.id, share.owner_id, share.person_key])).rows[0];
   if (!f) throw bad('not_found', 404);
   await sendFile(res, share.owner_id, f, req.query.dl === '1');

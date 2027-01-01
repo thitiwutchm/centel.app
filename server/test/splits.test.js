@@ -163,9 +163,24 @@ test('projects, costs, ติดเงิน rows and the member page', async ()
   assert.equal(adopted.shares[0].fx, 26);
   assert.equal((await A.post(`/splits/${pid}/adopt`, { ids: [old] })).ious.length, 0);
 
+  // Kim's main ติดเงิน link leaves out what is in a project; a row outside it still shows.
+  const loose = crypto.randomUUID();
+  await A.put(`/ious/${loose}`, { dir: 'owed', kind: 'advance', person: 'Kim', amount: 50, date: '2026-12-31', note: 'กาแฟ' });
+  const kimTok = (await A.post('/iou-shares', { person: 'Kim' })).share.token;
+  const mainLink = async () => (await fetch(`${API}/api/iou-public/${kimTok}?preview=1`)).json();
+  let main = await mainLink();
+  assert.deepEqual(main.items.map((o) => o.id), [loose]);
+  assert.equal((await fetch(`${API}/api/iou-public/${kimTok}/files/${crypto.randomUUID()}`)).status, 404);
+  // A round closed from the main link only takes rows outside projects.
+  const round = await A.post('/iou-rounds', { person: 'Kim' });
+  assert.equal(round.status, 200);
+  assert.deepEqual(round.round.items.map((o) => o.id), [loose]);
+
   // Deleting the project leaves the ติดเงิน rows as ordinary ones.
   await A.del(`/splits/${pid}`);
   const after = (await A.get('/bootstrap')).ious;
   assert.ok(after.some((o) => o.id === old && !o.splitItemId));
+  main = await mainLink();
+  assert.ok(main.items.some((o) => o.id === old));
   assert.equal((await pub(nl.path.split('-').pop())).status, 404);
 });
